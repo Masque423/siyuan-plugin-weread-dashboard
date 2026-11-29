@@ -34,7 +34,7 @@ export default class WeReadPlugin extends Plugin {
                 if (!element) {
                     return;
                 }
-                element.classList.add("weread-tab");
+                element.classList.add("weread-host");
                 plugin.mountPanel(element);
             },
             destroy() {

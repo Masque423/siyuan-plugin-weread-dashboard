@@ -21,8 +21,9 @@
   --dsw-alias-state-warn-primary: var(--b3-theme-error, #d23f31);
 }
 
-/* 自定义标签页的根元素：撑满，内部滚动交给面板自己 */
-.weread-tab {
+/* 自定义标签页的根元素：撑满，内部滚动交给面板自己。
+   注意类名不能叫 .weread-tab —— 那是上游「标签按钮」的类，会撞车。 */
+.weread-host {
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -31,18 +32,18 @@
   background: var(--b3-theme-background, #ffffff);
 }
 
-.weread-tab > .weread-panel {
+.weread-host > .weread-panel {
   flex: 1 1 auto;
   min-height: 0;
 }
 
 /* 滚动条跟随思源外观，避免深色主题下出现白色滚动条 */
-.weread-tab ::-webkit-scrollbar {
+.weread-host ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
-.weread-tab ::-webkit-scrollbar-thumb {
+.weread-host ::-webkit-scrollbar-thumb {
   border-radius: 4px;
   background: var(--b3-scroll-color, rgba(0, 0, 0, 0.18));
 }
