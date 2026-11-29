@@ -7,6 +7,15 @@
  * @module dsh-weread/client/api
  */
 
+import {
+  DEFAULT_SHELF_MODE,
+  getAuthState,
+  maskKey,
+  readConfig,
+  saveApiKey as persistApiKey,
+  shelfModeOf,
+  writeConfig,
+} from '../lib/settings.js'
 import type {
   AuthStatus,
   BookDetail,
@@ -44,45 +53,32 @@ export class ApiError extends Error {
 
 /**
  * GET one JSON route and unwrap its envelope.
+ *
+ * ── 移植说明（第 3 步）──
+ * 上游这里走 `fetch('/api/weread/*')`，请求由 dsh 宿主端的路由处理。
+ * 思源版没有 HTTP 路由层，数据改为在插件内直接调用 `lib/` 下的网关函数，
+ * 因此本文件的传输层会在第 4 步重写。在此之前所有 JSON 路由统一抛
+ * `weread/not-wired`，让各 Tab 走各自的错误/空状态，而不是静默返回假数据。
+ *
  * @param path - path below {@link BASE}, with any query string already encoded.
  * @param signal - optional abort signal for cancellation.
  * @returns the success value; throws {@link ApiError} on a failure envelope.
  */
-async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(`${BASE}${path}`, { signal })
-  // The host always answers JSON for the JSON routes, including failures; a body
-  // that fails to parse almost certainly came from a proxy error page instead.
-  let body: Envelope<T>
-  try {
-    body = (await response.json()) as Envelope<T>
-  } catch {
-    throw new ApiError('weread/bad-response', `接口返回了非 JSON 响应（HTTP ${response.status}）`)
-  }
-  if (!body.ok) throw new ApiError(body.error.code, body.error.message)
-  return body.value
+async function getJson<T>(path: string, _signal?: AbortSignal): Promise<T> {
+  throw new ApiError('weread/not-wired', `数据层尚未接入（${path}），第 4 步实现`)
 }
 
-/** GET `/auth/status`. */
-export function fetchAuthStatus(signal?: AbortSignal): Promise<AuthStatus> {
-  return getJson<AuthStatus>('/auth/status', signal)
+/** GET `/auth/status`. 本节已接真实存储，发请求前就能判断有没有 Key。 */
+export async function fetchAuthStatus(_signal?: AbortSignal): Promise<AuthStatus> {
+  const {state, masked} = await getAuthState()
+  return state === 'unset' ? {state} : {state, masked}
 }
 
 /** POST `/auth/key`; an empty key clears the stored credential. */
 export async function saveApiKey(apiKey: string): Promise<AuthStatus> {
-  const response = await fetch(`${BASE}/auth/key`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ apiKey }),
-  })
-  let body: Envelope<AuthStatus>
-  try {
-    body = (await response.json()) as Envelope<AuthStatus>
-  } catch {
-    throw new ApiError('weread/bad-response', `接口返回了非 JSON 响应（HTTP ${response.status}）`)
-  }
+  const config = await persistApiKey(apiKey)
   window.dispatchEvent(new Event('weread:credentials-changed'))
-  if (!body.ok) throw new ApiError(body.error.code, body.error.message)
-  return body.value
+  return config.apiKey === '' ? {state: 'unset'} : {state: 'unknown', masked: maskKey(config.apiKey)}
 }
 
 /** GET `/shelf`. */
@@ -95,26 +91,16 @@ export function fetchBookshelf(signal?: AbortSignal): Promise<BookshelfPayload> 
   return getJson<BookshelfPayload>('/bookshelf', signal)
 }
 
-/** GET `/settings`. */
-export function fetchSettings(signal?: AbortSignal): Promise<WereadSettings> {
-  return getJson<WereadSettings>('/settings', signal)
+/** GET `/settings`. 已接真实存储（shelfMode 存在 saveData('settings') 里）。 */
+export async function fetchSettings(_signal?: AbortSignal): Promise<WereadSettings> {
+  const {shelfMode} = await readConfig()
+  return {shelfMode: shelfMode ?? DEFAULT_SHELF_MODE}
 }
 
 /** POST `/settings`; returns the settings the host stored. */
 export async function saveSettings(patch: { shelfMode: ShelfMode }): Promise<WereadSettings> {
-  const response = await fetch(`${BASE}/settings`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(patch),
-  })
-  let body: Envelope<WereadSettings>
-  try {
-    body = (await response.json()) as Envelope<WereadSettings>
-  } catch {
-    throw new ApiError('weread/bad-response', `接口返回了非 JSON 响应（HTTP ${response.status}）`)
-  }
-  if (!body.ok) throw new ApiError(body.error.code, body.error.message)
-  return body.value
+  const next = await writeConfig({shelfMode: shelfModeOf(patch.shelfMode)})
+  return {shelfMode: shelfModeOf(next.shelfMode)}
 }
 
 /**
@@ -178,11 +164,8 @@ export function fetchJournalCache(signal?: AbortSignal): Promise<JournalCacheSta
 }
 
 /** Explicit synchronization keeps the previous cache visible. */
-export async function refreshJournalCache(signal?: AbortSignal): Promise<JournalCacheState> {
-  const response = await fetch(`${BASE}/journal-cache`, { method: 'POST', signal })
-  const body = await response.json() as Envelope<JournalCacheState>
-  if (!body.ok) throw new ApiError(body.error.code, body.error.message)
-  return body.value
+export async function refreshJournalCache(_signal?: AbortSignal): Promise<JournalCacheState> {
+  throw new ApiError('weread/not-wired', '笔记缓存同步尚未接入，第 4 步实现')
 }
 
 /** GET `/heatmap` — a `YYYY-MM-DD → seconds` map for the last `months` months. */
@@ -208,6 +191,9 @@ export interface AiStreamOptions {
  */
 export const AI_INTERRUPT_MARKER = '[生成中断'
 
+/** 第 3 步的开关：AI 传输层尚未接入，第 6 步置为 true 并改写请求地址 */
+const AI_WIRED = false
+
 /**
  * POST `/ai` and stream the answer incrementally.
  *
@@ -224,6 +210,11 @@ export const AI_INTERRUPT_MARKER = '[生成中断'
  * @returns the complete accumulated text when the stream closes.
  */
 export async function streamAi(options: AiStreamOptions, onChunk: (text: string) => void): Promise<string> {
+  // 第 3 步：AI 仍指向宿主的 `/api/weread/ai`，该路由在本插件里不存在。
+  // 第 6 步会把请求换成直连用户自配的 OpenAI 兼容接口，下面的流式解析逻辑可复用。
+  if (!AI_WIRED) {
+    throw new ApiError('weread/not-wired', 'AI 模块将在第 6 步接入')
+  }
   const body: Record<string, unknown> = { task: options.task }
   if (options.bookId !== undefined) body.bookId = options.bookId
   if (options.provider !== undefined && options.model !== undefined) {
@@ -243,7 +234,7 @@ export async function streamAi(options: AiStreamOptions, onChunk: (text: string)
     let message = `AI 生成失败（HTTP ${response.status}）`
     let code = 'weread/ai-failed'
     try {
-      const envelope = (await response.json()) as Envelope<never>
+      const envelope = (await response.json()) as Envelope<unknown>
       if (!envelope.ok) {
         message = envelope.error.message
         code = envelope.error.code

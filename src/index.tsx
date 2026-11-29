@@ -1,6 +1,7 @@
 import {Plugin, openTab} from "siyuan";
 import {createRoot, type Root} from "react-dom/client";
-import {WereadPanel} from "./panel";
+import {WereadPanel} from "./client/entry.js";
+import {injectStyles} from "./client/styles.js";
 import {bindStorage} from "./lib/storage";
 import "./index.scss";
 
@@ -20,6 +21,9 @@ export default class WeReadPlugin extends Plugin {
         // loadData/saveData 是 Plugin 实例方法，注入给 lib/storage 使用
         bindStorage(this);
         this.addIcons(ICON_SYMBOLS);
+        // 面板样式原样取自上游 styles.css（全部限定在 .weread-* 作用域内），
+        // 以 <style> 注入而不是塞进 index.css，这样上游样式文件可以零改动。
+        injectStyles();
 
         const plugin = this;
 
@@ -48,6 +52,8 @@ export default class WeReadPlugin extends Plugin {
 
     async onunload() {
         this.unmountPanel();
+        // 插件被禁用/卸载时把自己注入的样式一起撤掉，避免残留污染
+        document.querySelector('style[data-plugin="dsh-weread"]')?.remove();
     }
 
     /** 顶栏图标点击：打开（或聚焦已打开的）看板标签页 */

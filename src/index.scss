@@ -1,9 +1,15 @@
 /* ------------------------------------------------------------------
- * 主题变量映射：让原项目的 --dsw-* 语义变量指向思源 --b3-* 变量，
- * 从而自动跟随思源明暗主题。缺省值兜底，避免主题变量缺失时文字不可读。
- * 只在 .weread-panel 作用域内生效，不污染思源全局。
+ * 思源宿主适配层。
+ *
+ * 1) 主题变量映射：上游全部颜色都来自 --dsw-* 语义变量，这里把它们指向
+ *    思源的 --b3-* 变量，即可自动跟随明暗主题。只作用在 .weread-panel /
+ *    .weread-settings 上，不污染思源全局。
+ * 2) 标签页容器补丁：思源给自定义标签页的元素默认不保证撑满高度。
+ *
+ * 上游面板自身的样式在 src/client/styles.css，运行时由 client/styles.ts 注入。
  * ------------------------------------------------------------------ */
-.weread-panel {
+.weread-panel,
+.weread-settings {
   --dsw-alias-bg-base: var(--b3-theme-background, #ffffff);
   --dsw-alias-bg-layer-1: var(--b3-theme-background, #ffffff);
   --dsw-alias-bg-layer-2: var(--b3-theme-surface, #f5f5f5);
@@ -13,310 +19,30 @@
   --dsw-alias-border-l2: var(--b3-border-color, rgba(0, 0, 0, 0.08));
   --dsw-alias-brand-primary: var(--b3-theme-primary, #3574f0);
   --dsw-alias-state-warn-primary: var(--b3-theme-error, #d23f31);
-
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  background: var(--b3-theme-background, #ffffff);
-  color: var(--b3-theme-on-background, #202124);
-  font-size: 14px;
-  line-height: 1.6;
 }
 
-/* 标签页容器：思源给自定义标签页的元素可能不撑满高度，这里补上 */
+/* 自定义标签页的根元素：撑满，内部滚动交给面板自己 */
 .weread-tab {
-  height: 100%;
-  min-height: 0;
-}
-
-.weread-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 14px 20px 10px;
-
-  &__logo {
-    width: 26px;
-    height: 26px;
-    flex: none;
-    fill: var(--b3-theme-primary, #3574f0);
-  }
-
-  &__title {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 600;
-    line-height: 1.4;
-  }
-
-  &__subtitle {
-    margin: 0;
-    font-size: 12px;
-    color: var(--b3-theme-on-surface, #5f6368);
-  }
-}
-
-.weread-tabs {
-  display: flex;
-  gap: 4px;
-  padding: 0 16px;
-  flex-wrap: wrap;
-  border-bottom: 1px solid var(--b3-border-color, rgba(0, 0, 0, 0.08));
-
-  &__item {
-    appearance: none;
-    border: none;
-    background: transparent;
-    color: var(--b3-theme-on-surface, #5f6368);
-    padding: 8px 12px;
-    border-radius: 6px 6px 0 0;
-    font-size: 13px;
-    cursor: pointer;
-    border-bottom: 2px solid transparent;
-
-    &:hover {
-      background: var(--b3-theme-surface, #f5f5f5);
-      color: var(--b3-theme-on-background, #202124);
-    }
-
-    &.is-active {
-      color: var(--b3-theme-primary, #3574f0);
-      border-bottom-color: var(--b3-theme-primary, #3574f0);
-      font-weight: 600;
-    }
-  }
-}
-
-.weread-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 16px 20px 24px;
-  display: grid;
-  gap: 14px;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  align-content: start;
-}
-
-.weread-card {
-  border: 1px solid var(--b3-border-color, rgba(0, 0, 0, 0.08));
-  border-radius: 10px;
-  padding: 14px 16px;
-  background: var(--b3-theme-surface, #f5f5f5);
-
-  &--wide {
-    grid-column: 1 / -1;
-  }
-
-  &__title {
-    margin: 0 0 8px;
-    font-size: 14px;
-    font-weight: 600;
-  }
-
-  &__desc {
-    margin: 0;
-    font-size: 13px;
-    color: var(--b3-theme-on-surface, #5f6368);
-
-    code {
-      padding: 1px 4px;
-      border-radius: 4px;
-      background: var(--b3-theme-background, #ffffff);
-      font-size: 12px;
-    }
-  }
-}
-
-.weread-checklist {
-  margin: 10px 0 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 6px;
-
-  &__item {
-    display: flex;
-    gap: 8px;
-    font-size: 13px;
-    color: var(--b3-theme-on-background, #202124);
-  }
-
-  &__dot {
-    width: 6px;
-    height: 6px;
-    margin-top: 8px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--b3-theme-primary, #3574f0);
-  }
-}
-
-.weread-swatches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 4px 0 10px;
-}
-
-.weread-swatch {
-  padding: 6px 12px;
-  border-radius: 6px;
-  font-size: 12px;
-  border: 1px solid var(--b3-border-color, rgba(0, 0, 0, 0.08));
-
-  &--bg {
-    background: var(--b3-theme-background, #ffffff);
-    color: var(--b3-theme-on-background, #202124);
-  }
-
-  &--surface {
-    background: var(--b3-theme-surface, #f5f5f5);
-    color: var(--b3-theme-on-surface, #5f6368);
-  }
-
-  &--primary {
-    background: var(--b3-theme-primary, #3574f0);
-    color: var(--b3-theme-primary-foreground, #ffffff);
-  }
-
-  &--error {
-    background: var(--b3-theme-error, #d23f31);
-    color: #ffffff;
-  }
-}
-
-/* ---------- 连接测试卡 ---------- */
-.weread-badge {
-  display: inline-block;
-  margin-left: 8px;
-  padding: 0 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 18px;
-  vertical-align: 1px;
-  background: var(--b3-theme-background, #ffffff);
-  color: var(--b3-theme-on-surface, #5f6368);
-  border: 1px solid var(--b3-border-color, rgba(0, 0, 0, 0.08));
-
-  &--ok {
-    background: var(--b3-theme-primary-lightest, rgba(53, 116, 240, 0.12));
-    color: var(--b3-theme-primary, #3574f0);
-    border-color: var(--b3-theme-primary, #3574f0);
-  }
-
-  &--fail {
-    background: var(--b3-card-error-background, rgba(210, 63, 49, 0.12));
-    color: var(--b3-theme-error, #d23f31);
-    border-color: var(--b3-theme-error, #d23f31);
-  }
-
-  &--running {
-    background: var(--b3-card-warning-background, rgba(255, 176, 43, 0.16));
-    color: var(--b3-theme-on-background, #202124);
-  }
-}
-
-.weread-form {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 10px 0 4px;
-
-  &__input {
-    flex: 1 1 260px;
-    min-width: 200px;
-    height: 30px;
-    box-sizing: border-box;
-  }
-
-  &__button {
-    flex: none;
-    height: 30px;
-    line-height: 1;
-  }
-}
-
-.weread-kv {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 6px 16px;
-  margin: 12px 0 4px;
-
-  &__row {
-    display: flex;
-    gap: 8px;
-    font-size: 13px;
-    min-width: 0;
-  }
-
-  dt {
-    flex: none;
-    color: var(--b3-theme-on-surface, #5f6368);
-  }
-
-  dd {
-    margin: 0;
-    font-weight: 600;
-    word-break: break-all;
-  }
-}
-
-.weread-alert {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: 10px 0 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border-left: 3px solid var(--b3-theme-error, #d23f31);
-  background: var(--b3-card-error-background, rgba(210, 63, 49, 0.1));
-  font-size: 13px;
-
-  strong {
-    font-weight: 600;
-  }
-
-  span {
-    color: var(--b3-theme-on-surface, #5f6368);
-  }
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--b3-theme-background, #ffffff);
 }
 
-.weread-raw {
-  margin-top: 10px;
-  font-size: 12px;
-
-  summary {
-    cursor: pointer;
-    color: var(--b3-theme-on-surface, #5f6368);
-  }
-
-  pre {
-    margin: 8px 0 0;
-    padding: 10px;
-    max-height: 240px;
-    overflow: auto;
-    border-radius: 6px;
-    background: var(--b3-theme-background, #ffffff);
-    border: 1px solid var(--b3-border-color, rgba(0, 0, 0, 0.08));
-    white-space: pre-wrap;
-    word-break: break-all;
-    font-size: 12px;
-    line-height: 1.5;
-  }
+.weread-tab > .weread-panel {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
-/* 窄屏：卡片单列，间距收紧 */
-@media (max-width: 720px) {
-  .weread-header {
-    padding: 12px 14px 8px;
-  }
+/* 滚动条跟随思源外观，避免深色主题下出现白色滚动条 */
+.weread-tab ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
 
-  .weread-body {
-    padding: 12px 14px 20px;
-    grid-template-columns: 1fr;
-  }
+.weread-tab ::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--b3-scroll-color, rgba(0, 0, 0, 0.18));
 }

@@ -75,8 +75,15 @@ module.exports = (env, argv) => {
             minimize: production,
             minimizer: [new EsbuildPlugin()],
         },
+        // 插件包从本地加载，不经过网络传输，webpack 的体积告警在这里没有意义
+        performance: {hints: false},
         resolve: {
             extensions: [".ts", ".tsx", ".js", ".json"],
+            // 上游源码内部统一写 `./entry.js` 这种 ESM 风格相对导入，
+            // 实际文件是 .ts/.tsx，这里做扩展名映射，保持源码零改动。
+            extensionAlias: {
+                ".js": [".ts", ".tsx", ".js"],
+            },
         },
         module: {
             rules: [
@@ -92,6 +99,13 @@ module.exports = (env, argv) => {
                             },
                         },
                     ],
+                },
+                {
+                    test: /\.css$/,
+                    include: [path.resolve(root, "src")],
+                    // client/styles.css 由 client/styles.ts 以字符串形式注入 <style>，
+                    // 因此这里按原始文本导出，而不是走 css-loader 打包。
+                    type: "asset/source",
                 },
                 {
                     test: /\.scss$/,

@@ -33,7 +33,7 @@ interface MonthRow {
 
 /** Group a year's books by the month they were last read. */
 function rowsForYear(books: readonly ShelfBook[], year: number): MonthRow[] {
-  const byMonth: ShelfBook[][] = Array.from({ length: 12 }, () => [])
+  const byMonth: ShelfBook[][] = Array.from({length: 12}, () => [] as ShelfBook[])
   for (const book of books) {
     // The month within the year comes from whichever timestamp the year uses.
     const t = readTimeOf(book)
