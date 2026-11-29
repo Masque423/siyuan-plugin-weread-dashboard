@@ -34,7 +34,15 @@ const TABS: ReadonlyArray<{ id: PanelTab; label: string }> = [
  */
 export function WereadPanel(): ReactNode {
   const [tab, setTab] = useState<PanelTab>('today')
-  const [visitedJournal, setVisitedJournal] = useState({ today: true, retrospect: false })
+  // 访问过的 Tab 一律保留挂载（用 hidden 藏起来），否则切走即卸载，
+  // 切回来要重新拉数据、重新解码封面、重画图表，出现空白和骨架。
+  const [visited, setVisited] = useState<Record<PanelTab, boolean>>({
+    today: true,
+    shelf: false,
+    retrospect: false,
+    stats: false,
+    wall: false,
+  })
   const [bookId, setBookId] = useState<string | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [credentialRevision, setCredentialRevision] = useState(0)
@@ -51,9 +59,7 @@ export function WereadPanel(): ReactNode {
 
   const switchTab = useCallback((next: PanelTab) => {
     setTab(next)
-    if (next === 'today' || next === 'retrospect') {
-      setVisitedJournal((previous) => ({ ...previous, [next]: true }))
-    }
+    setVisited((previous) => (previous[next] ? previous : { ...previous, [next]: true }))
     setBookId(null)
   }, [])
 
@@ -97,20 +103,23 @@ export function WereadPanel(): ReactNode {
       ) : null}
 
       <div className="weread-panel-body">
-        {visitedJournal.today ? <div hidden={bookId !== null || tab !== 'today'}>
+        {visited.today ? <div hidden={bookId !== null || tab !== 'today'}>
           <Today refreshKey={refreshKey} onOpenBook={openBook} />
         </div> : null}
-        {visitedJournal.retrospect ? <div hidden={bookId !== null || tab !== 'retrospect'}>
+        {visited.retrospect ? <div hidden={bookId !== null || tab !== 'retrospect'}>
           <Retrospect refreshKey={refreshKey} onOpenBook={openBook} />
+        </div> : null}
+        {visited.shelf ? <div hidden={bookId !== null || tab !== 'shelf'}>
+          <Shelf key={refreshKey} onOpenBook={openBook} />
+        </div> : null}
+        {visited.wall ? <div hidden={bookId !== null || tab !== 'wall'}>
+          <BookWall key={refreshKey} refreshKey={refreshKey} onOpenBook={openBook} />
+        </div> : null}
+        {visited.stats ? <div hidden={bookId !== null || tab !== 'stats'}>
+          <Stats key={refreshKey} />
         </div> : null}
         {bookId !== null ? (
           <BookDetailView key={`${bookId}:${refreshKey}`} bookId={bookId} onBack={closeBook} />
-        ) : tab === 'shelf' ? (
-          <Shelf key={refreshKey} onOpenBook={openBook} />
-        ) : tab === 'wall' ? (
-          <BookWall key={refreshKey} refreshKey={refreshKey} onOpenBook={openBook} />
-        ) : tab === 'stats' ? (
-          <Stats key={refreshKey} />
         ) : null}
       </div>
     </div>
