@@ -2,16 +2,23 @@
  * 插件配置（对应原项目 host/config.ts）。
  *
  * 字段结构沿用上游：apiKey / proxy / shelfMode / AI 三项。
- * 差别只有一处——上游把配置写进 $DSH_HOME 下的 JSON 文件（mode 600），
- * 这里换成思源的 saveData('settings')。
+ *
+ * 存储分两处：
+ * - **密钥**（微信读书 Key、AI Key）放思源的「密钥和变量」仓库，由内核加密后
+ *   写入 conf.json，前端经 `getSecret` 读取（见 lib/secrets.ts）。
+ * - **非密钥**（数据源、AI 地址与模型、代理）放 `saveData('settings')`。
+ *
+ * 早期版本把 Key 明文放在 settings 里，`migrateLegacyKeys()` 会在首次读取时
+ * 把它们搬进密钥库并把明文字段删掉。
  */
 
-import type {ShelfMode} from "../types";
-import {readStorage, writeStorage} from "./storage";
+import type {ShelfMode} from "../types.js";
+import {readSecret, SECRET_AI_KEY, SECRET_WEREAD_KEY, writeSecrets} from "./secrets.js";
+import {readStorage, writeStorage} from "./storage.js";
 
 const STORAGE_NAME = "settings";
 
-/** 持久化的配置结构，字段名与上游保持一致 */
+/** 运行时配置：密钥已从密钥库解出，调用方无感知 */
 export interface WereadConfig {
     /** 微信读书 Agent API 的 Bearer Key，未配置时为空串 */
     apiKey: string;
@@ -25,8 +32,17 @@ export interface WereadConfig {
     shelfMode?: ShelfMode;
 }
 
-/** 未配置时的默认值 */
-const EMPTY: WereadConfig = {apiKey: ""};
+/** 落盘的非密钥字段（+ 早期版本遗留的明文 Key，仅用于迁移） */
+interface PersistedConfig {
+    proxy?: string;
+    aiBaseURL?: string;
+    aiModel?: string;
+    shelfMode?: ShelfMode;
+    /** @deprecated 已迁到密钥库，读到就搬走 */
+    apiKey?: string;
+    /** @deprecated 同上 */
+    aiApiKey?: string;
+}
 
 /** 书架默认数据源：真实书架（含文件夹与有声书） */
 export const DEFAULT_SHELF_MODE: ShelfMode = "bookshelf";
@@ -36,18 +52,15 @@ export function shelfModeOf(value: unknown): ShelfMode {
     return value === "bookshelf" || value === "notebooks" ? value : DEFAULT_SHELF_MODE;
 }
 
-/** 把任意来源的数据收敛成合法配置，不凭空捏造字段 */
-function normalize(raw: unknown): WereadConfig {
-    const parsed = (raw ?? {}) as Partial<WereadConfig>;
-    const config: WereadConfig = {apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey.trim() : ""};
+/** 把落盘数据收敛成合法结构，不凭空捏造字段 */
+function normalize(raw: unknown): PersistedConfig {
+    const parsed = (raw ?? {}) as PersistedConfig;
+    const config: PersistedConfig = {};
     if (typeof parsed.proxy === "string" && parsed.proxy !== "") {
         config.proxy = parsed.proxy;
     }
     if (typeof parsed.aiBaseURL === "string" && parsed.aiBaseURL !== "") {
         config.aiBaseURL = parsed.aiBaseURL;
-    }
-    if (typeof parsed.aiApiKey === "string" && parsed.aiApiKey !== "") {
-        config.aiApiKey = parsed.aiApiKey;
     }
     if (typeof parsed.aiModel === "string" && parsed.aiModel !== "") {
         config.aiModel = parsed.aiModel;
@@ -55,19 +68,114 @@ function normalize(raw: unknown): WereadConfig {
     if (parsed.shelfMode === "bookshelf" || parsed.shelfMode === "notebooks") {
         config.shelfMode = parsed.shelfMode;
     }
+    // 遗留明文字段原样保留，交给迁移逻辑处理
+    if (typeof parsed.apiKey === "string" && parsed.apiKey.trim() !== "") {
+        config.apiKey = parsed.apiKey.trim();
+    }
+    if (typeof parsed.aiApiKey === "string" && parsed.aiApiKey.trim() !== "") {
+        config.aiApiKey = parsed.aiApiKey.trim();
+    }
     return config;
 }
 
-/** 读取配置，缺失或损坏时返回空配置 */
-export async function readConfig(): Promise<WereadConfig> {
-    return normalize(await readStorage<Partial<WereadConfig>>(STORAGE_NAME));
+/** 迁移只尝试一次，失败下轮再试 */
+let migrationTried = false;
+
+/**
+ * 把早期版本留在 settings 里的明文 Key 搬进密钥库。
+ * 密钥库读回非空时不覆盖（用户可能已经在设置里改过）。
+ */
+async function migrateLegacyKeys(stored: PersistedConfig): Promise<void> {
+    if (migrationTried) {
+        return;
+    }
+    const moved: string[] = [];
+    try {
+        const patch: Record<string, string> = {};
+        if (stored.apiKey !== undefined && readSecret(SECRET_WEREAD_KEY) === "") {
+            patch[SECRET_WEREAD_KEY] = stored.apiKey;
+            moved.push("apiKey");
+        }
+        if (stored.aiApiKey !== undefined && readSecret(SECRET_AI_KEY) === "") {
+            patch[SECRET_AI_KEY] = stored.aiApiKey;
+            moved.push("aiApiKey");
+        }
+        if (Object.keys(patch).length > 0) {
+            await writeSecrets(patch);
+        }
+    } catch {
+        // 密钥库暂时不可用：保留明文，下次再试
+        return;
+    }
+    migrationTried = true;
+    if (moved.length === 0) {
+        // 没有要搬的，顺手把空字段清掉
+        if (stored.apiKey === undefined && stored.aiApiKey === undefined) {
+            return;
+        }
+    }
+    const {apiKey: _legacy, aiApiKey: _legacyAi, ...rest} = stored;
+    await writeStorage(STORAGE_NAME, rest);
 }
 
-/** 合并写入配置，返回写入后的完整配置 */
+/** 读取配置：非密钥字段来自存储，两个 Key 来自密钥库 */
+export async function readConfig(): Promise<WereadConfig> {
+    const stored = normalize(await readStorage<PersistedConfig>(STORAGE_NAME));
+    await migrateLegacyKeys(stored);
+    const config: WereadConfig = {apiKey: readSecret(SECRET_WEREAD_KEY)};
+    if (stored.proxy !== undefined) {
+        config.proxy = stored.proxy;
+    }
+    if (stored.aiBaseURL !== undefined) {
+        config.aiBaseURL = stored.aiBaseURL;
+    }
+    if (stored.aiModel !== undefined) {
+        config.aiModel = stored.aiModel;
+    }
+    if (stored.shelfMode !== undefined) {
+        config.shelfMode = stored.shelfMode;
+    }
+    const aiKey = readSecret(SECRET_AI_KEY);
+    if (aiKey !== "") {
+        config.aiApiKey = aiKey;
+    }
+    return config;
+}
+
+/**
+ * 合并写入配置。
+ * 传 `apiKey` / `aiApiKey` 时写的是密钥库，其余字段写 settings。
+ */
 export async function writeConfig(patch: Partial<WereadConfig>): Promise<WereadConfig> {
-    const next = normalize({...await readConfig(), ...patch});
-    await writeStorage(STORAGE_NAME, next);
-    return next;
+    // 密钥库是整表替换，两个 Key 必须一次提交
+    const secretPatch: Record<string, string> = {};
+    if (patch.apiKey !== undefined) {
+        secretPatch[SECRET_WEREAD_KEY] = patch.apiKey.trim();
+    }
+    if (patch.aiApiKey !== undefined) {
+        secretPatch[SECRET_AI_KEY] = patch.aiApiKey.trim();
+    }
+    if (Object.keys(secretPatch).length > 0) {
+        await writeSecrets(secretPatch);
+    }
+    const persistedPatch: PersistedConfig = {};
+    if (patch.proxy !== undefined) {
+        persistedPatch.proxy = patch.proxy;
+    }
+    if (patch.aiBaseURL !== undefined) {
+        persistedPatch.aiBaseURL = patch.aiBaseURL;
+    }
+    if (patch.aiModel !== undefined) {
+        persistedPatch.aiModel = patch.aiModel;
+    }
+    if (patch.shelfMode !== undefined) {
+        persistedPatch.shelfMode = patch.shelfMode;
+    }
+    const merged = normalize({...normalize(await readStorage<PersistedConfig>(STORAGE_NAME)), ...persistedPatch});
+    delete merged.apiKey;
+    delete merged.aiApiKey;
+    await writeStorage(STORAGE_NAME, merged);
+    return readConfig();
 }
 
 /** 保存 API Key；传空串表示清除 */

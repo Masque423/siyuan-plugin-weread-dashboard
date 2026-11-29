@@ -50,7 +50,7 @@
 2. 复制 `wrk-` 开头的 Key（也可以在 [weread.qq.com/api/skills/apikeyGet](https://weread.qq.com/api/skills/apikeyGet) 获取）
 3. 粘进设置里点「保存并校验」，状态行会显示「已授权 · wrk-****XXXX」
 
-Key 只写在本工作空间的插件存储（`data/storage/petal/siyuan-plugin-weread/settings`），不会上传到任何第三方。
+Key 存进思源自带的「设置 → 密钥和变量」（名称 `WEREAD_API_KEY`、`WEREAD_AI_KEY`）：内核加密后写入 `conf/conf.json`，插件目录里不落明文。
 
 ### AI（可选）
 
@@ -74,6 +74,7 @@ Key 只写在本工作空间的插件存储（`data/storage/petal/siyuan-plugin-
 ## 数据与隐私
 
 - 所有请求都在你的机器上发起：思源内核 `forwardProxy` 代发到 `i.weread.qq.com`（或你配置的 AI 接口）
+- 两个 Key 都在思源的「密钥和变量」仓库里（内核加密落盘），插件自己的 settings 只存数据源、AI 地址与模型
 - 笔记缓存存在工作空间内（`data/storage/petal/siyuan-plugin-weread/journal-cache`），24 小时内只做增量同步；换 Key 会自动清空
 - 插件不收集任何统计信息，不连接除上述接口外的任何地址
 

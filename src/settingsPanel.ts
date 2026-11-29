@@ -132,7 +132,7 @@ export function createSettingsPanel(): Setting {
     // ── 1. API Key ──────────────────────────────────────────────────────
     setting.addItem({
         title: "微信读书 API Key",
-        description: "在微信读书 App「我 → 设置 → 微信读书 Skill」获取。Key 只存在本工作空间的插件存储里，仅用于插件内向微信读书发起请求。",
+        description: "在微信读书 App「我 → 设置 → 微信读书 Skill」获取。Key 存进思源的「设置 → 密钥和变量」（名 WEREAD_API_KEY），由内核加密落盘，不会以明文写进插件目录。",
         direction: "column",
         createActionElement: () => {
             // 思源会给控件外层套 fn__size200（固定 200px 且不收缩），
@@ -198,7 +198,7 @@ export function createSettingsPanel(): Setting {
 
     setting.addItem({
         title: "AI API Key",
-        description: "该接口的密钥，与上面的微信读书 Key 无关。留空保存表示不改动；要删除已保存的 Key 请点「清除」。",
+        description: "该接口的密钥，与上面的微信读书 Key 无关，同样存进「密钥和变量」（名 WEREAD_AI_KEY）。留空保存表示不改动；要删除请点「清除」。",
         direction: "column",
         createActionElement: () => {
             const wrap = el("div", "weread-settings-field weread-settings-key");

@@ -2,6 +2,7 @@ import {Plugin, openTab} from "siyuan";
 import {createRoot, type Root} from "react-dom/client";
 import {WereadPanel} from "./client/entry.js";
 import {injectStyles} from "./client/styles.js";
+import {bindSecrets} from "./lib/secrets";
 import {bindStorage} from "./lib/storage";
 import {createSettingsPanel} from "./settingsPanel";
 import "./index.scss";
@@ -32,6 +33,8 @@ export default class WeReadPlugin extends Plugin {
     async onload() {
         // loadData/saveData 是 Plugin 实例方法，注入给 lib/storage 使用
         bindStorage(this);
+        // getSecret 读内核下发的「密钥和变量」仓库，注入给 lib/secrets
+        bindSecrets(this);
         this.addIcons(ICON_SYMBOLS);
         // 面板样式原样取自上游 styles.css（全部限定在 .weread-* 作用域内），
         // 以 <style> 注入而不是塞进 index.css，这样上游样式文件可以零改动。
