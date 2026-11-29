@@ -61,6 +61,9 @@ import {
 /** 插件进程内的 LRU + TTL 缓存（原 store/cache.ts，未改动） */
 const cache = createCache()
 
+/** AI 模块需要复用同一份缓存（提示词素材与它拉的高亮/统计是同几个键） */
+export const sharedCache = cache
+
 /** 每批进度请求的并发上限（与上游一致） */
 const PROGRESS_CONCURRENCY = 4
 

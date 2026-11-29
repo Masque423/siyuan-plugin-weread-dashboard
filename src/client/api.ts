@@ -12,6 +12,7 @@
  */
 
 import * as backend from '../lib/api.js'
+import {runAiTask} from '../lib/ai/index.js'
 import { WereadError } from '../lib/gateway.js'
 import type {
   AuthStatus,
@@ -183,78 +184,38 @@ export interface AiStreamOptions {
  */
 export const AI_INTERRUPT_MARKER = '[生成中断'
 
-/** 第 4 步的开关：AI 传输层尚未接入，第 6 步置为 true 并改写请求地址 */
-const AI_WIRED = false
+/** 回放参数：总时长控制在 1.6s 左右，长文按比例加快，短回答也不会一串蹦出来 */
+const REPLAY_TOTAL_MS = 1600;
+const REPLAY_TICK_MS = 24;
 
 /**
- * POST `/ai` and stream the answer incrementally.
+ * 跑一个 AI 任务并把结果显示出来。
  *
- * 第 6 步会把请求换成直连用户自配的 OpenAI 兼容接口；下面的流式解析逻辑
- * （chunk 可能切断多字节字符，用 TextDecoder 的 streaming 模式）可以直接复用。
+ * ── 移植说明 ──
+ * 上游是真流式（宿主把 token 直接转发成 text/plain 分块）。插件里只能走内核
+ * forwardProxy，它不支持流式，所以先拿整段文本，再按字符匀速回放给 onChunk，
+ * 让面板的“逐字出现”效果与上游一致。代价是首个字要等整段生成完。
  *
- * @param options - task + optional book/provider/model and an abort signal.
- * @param onChunk - called with the full text so far after each delta.
- * @returns the complete accumulated text when the stream closes.
+ * 中途 abort 只会停止回放（请求本身无法中断），返回已显示的部分。
+ *
+ * @param options - task + 可选 bookId，以及 abort signal
+ * @param onChunk - 每次推进时收到“到目前为止的全文”
+ * @returns 最终显示的文本
  */
 export async function streamAi(options: AiStreamOptions, onChunk: (text: string) => void): Promise<string> {
-  if (!AI_WIRED) {
-    throw new ApiError('weread/not-wired', 'AI 模块将在第 6 步接入')
-  }
-  const body: Record<string, unknown> = { task: options.task }
-  if (options.bookId !== undefined) body.bookId = options.bookId
-  if (options.provider !== undefined && options.model !== undefined) {
-    body.provider = options.provider
-    body.model = options.model
-  }
-  const response = await fetch('/api/weread/ai', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: options.signal,
-  })
-
-  // Errors before the first byte are JSON envelopes, not a text stream.
-  const contentType = response.headers.get('content-type') ?? ''
-  if (!response.ok || contentType.includes('application/json')) {
-    let message = `AI 生成失败（HTTP ${response.status}）`
-    let code = 'weread/ai-failed'
-    try {
-      const envelope = (await response.json()) as { ok: boolean; error?: { code: string; message: string } }
-      if (!envelope.ok && envelope.error) {
-        message = envelope.error.message
-        code = envelope.error.code
-      }
-    } catch {
-      // Keep the generic message; the status is already meaningful.
-    }
-    throw new ApiError(code, message)
+  const text = await call(() => runAiTask(options.task, options.bookId));
+  if (text === '') {
+    throw new ApiError('weread/ai-empty', 'AI 没有返回内容，换个模型或稍后重试');
   }
 
-  if (response.body === null) {
-    throw new ApiError('weread/ai-failed', 'AI 响应没有可读取的流')
+  const step = Math.max(1, Math.ceil(text.length / Math.max(1, Math.floor(REPLAY_TOTAL_MS / REPLAY_TICK_MS))));
+  let shown = 0;
+  onChunk('');
+  while (shown < text.length) {
+    if (options.signal?.aborted === true) break;
+    shown = Math.min(text.length, shown + step);
+    onChunk(text.slice(0, shown));
+    await new Promise((resolve) => setTimeout(resolve, REPLAY_TICK_MS));
   }
-
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let text = ''
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (value === undefined) continue
-      const delta = decoder.decode(value, { stream: true })
-      if (delta === '') continue
-      text += delta
-      onChunk(text)
-    }
-    // Flush any trailing partial multi-byte sequence.
-    const tail = decoder.decode()
-    if (tail !== '') {
-      text += tail
-      onChunk(text)
-    }
-  } finally {
-    reader.releaseLock()
-  }
-  return text
+  return text.slice(0, shown);
 }
