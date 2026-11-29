@@ -7,6 +7,12 @@ import "./index.scss";
 
 const TAB_TYPE = "dashboard";
 
+/** 关掉标签页后保留面板实例的时长：这段时间内重开是秒开 */
+const KEEP_ALIVE_MS = 10 * 60_000;
+
+/** 离开超过这个时长再回来，主动刷新一次数据，避免看到过期内容 */
+const FRESH_MS = 5 * 60_000;
+
 const ICON_SYMBOLS = `<symbol id="iconWeread" viewBox="0 0 32 32">
 <path d="M16 22.6c-2.2-1.4-5-2.1-8.2-2.1-.8 0-1.3-.5-1.3-1.3V8.1c0-.8.5-1.3 1.3-1.3 2.9 0 5.6.7 7.6 2 1.4-.9 3-1.5 4.6-1.8v2.1c-1.3.3-2.5.8-3.6 1.5v9.6c1-.5 2-1 3.1-1.3V22.6zm3.4 0v-3.1c2.4.2 4.6.8 6.3 1.8-2 1.5-3.3 3.5-3.9 5.9-1.9-.9-3.1-2.5-3.1-4.6h.7z"/>
 <path d="M25.1 9.2c-1.6 0-2.9 1.3-2.9 2.9 0 1.6 1.3 2.9 2.9 2.9s2.9-1.3 2.9-2.9c0-1.6-1.3-2.9-2.9-2.9zm0 1.6c.7 0 1.3.6 1.3 1.3s-.6 1.3-1.3 1.3-1.3-.6-1.3-1.3.6-1.3 1.3-1.3z"/>
@@ -15,7 +21,12 @@ const ICON_SYMBOLS = `<symbol id="iconWeread" viewBox="0 0 32 32">
 export default class WeReadPlugin extends Plugin {
     declare i18n: Record<string, string>;
     private root: Root | null = null;
+    /** React 树的常驻挂载点，在标签页元素与隐藏容器之间搬家 */
     private mountElement: HTMLElement | null = null;
+    /** 面板已关闭时的隐藏容器 */
+    private holder: HTMLElement | null = null;
+    private releaseTimer: number | null = null;
+    private detachedAt = 0;
 
     async onload() {
         // loadData/saveData 是 Plugin 实例方法，注入给 lib/storage 使用
@@ -34,11 +45,10 @@ export default class WeReadPlugin extends Plugin {
                 if (!element) {
                     return;
                 }
-                element.classList.add("weread-host");
-                plugin.mountPanel(element);
+                plugin.attachPanel(element);
             },
             destroy() {
-                plugin.unmountPanel();
+                plugin.detachPanel();
             },
         });
 
@@ -51,7 +61,7 @@ export default class WeReadPlugin extends Plugin {
     }
 
     async onunload() {
-        this.unmountPanel();
+        this.releasePanel();
         // 插件被禁用/卸载时把自己注入的样式一起撤掉，避免残留污染
         document.querySelector('style[data-plugin="dsh-weread"]')?.remove();
     }
@@ -69,21 +79,65 @@ export default class WeReadPlugin extends Plugin {
         });
     }
 
-    private mountPanel(element: HTMLElement) {
-        if (this.mountElement !== element) {
-            this.unmountPanel();
+    /**
+     * 挂载面板。
+     *
+     * React 树挂在自建的 `.weread-panel-mount` 上，而不是直接挂在思源给的
+     * 标签页元素上——这样关掉标签页时可以把整棵树搬进隐藏容器保住，
+     * 重开时再搬回来：组件状态、已解码的封面、画好的热力图都还在，
+     * 不会出现“每次重开都重新加载”的观感。
+     */
+    private attachPanel(host: HTMLElement) {
+        host.classList.add("weread-host");
+        if (this.releaseTimer !== null) {
+            window.clearTimeout(this.releaseTimer);
+            this.releaseTimer = null;
         }
-        this.mountElement = element;
-        if (!this.root) {
-            this.root = createRoot(element);
+        if (this.mountElement === null) {
+            this.mountElement = document.createElement("div");
+            this.mountElement.className = "weread-panel-mount";
+            this.root = createRoot(this.mountElement);
+            this.root.render(<WereadPanel />);
+        } else if (this.detachedAt > 0 && Date.now() - this.detachedAt > FRESH_MS) {
+            // 离开太久，数据可能过期：让面板重新拉一轮（命中缓存的会立刻返回）
+            window.dispatchEvent(new Event("weread:credentials-changed"));
         }
-        this.root.render(<WereadPanel />);
+        this.detachedAt = 0;
+        host.appendChild(this.mountElement);
     }
 
-    private unmountPanel() {
+    /** 标签页关闭：保留实例到隐藏容器，超时才释放 */
+    private detachPanel() {
+        if (this.mountElement === null) {
+            return;
+        }
+        if (this.holder === null) {
+            this.holder = document.createElement("div");
+            this.holder.className = "weread-holder";
+            this.holder.style.display = "none";
+            document.body.appendChild(this.holder);
+        }
+        this.holder.appendChild(this.mountElement);
+        this.detachedAt = Date.now();
+        if (this.releaseTimer !== null) {
+            window.clearTimeout(this.releaseTimer);
+        }
+        this.releaseTimer = window.setTimeout(() => this.releasePanel(), KEEP_ALIVE_MS);
+    }
+
+    /** 真正卸载 React 树并清理常驻节点 */
+    private releasePanel() {
+        if (this.releaseTimer !== null) {
+            window.clearTimeout(this.releaseTimer);
+            this.releaseTimer = null;
+        }
         this.root?.unmount();
         this.root = null;
+        this.mountElement?.remove();
         this.mountElement = null;
+        this.holder?.remove();
+        this.holder = null;
+        this.detachedAt = 0;
     }
 
     /** 读取 i18n 文案，缺失时回退到中文默认值 */
