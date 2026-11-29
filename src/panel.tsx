@@ -1,4 +1,5 @@
 import {useState} from "react";
+import {ConnectionCard} from "./connectionCard";
 
 const TABS = ["今日", "书架", "回顾", "统计", "读书墙"] as const;
 
@@ -40,6 +41,8 @@ export function WereadPanel() {
             </nav>
 
             <main className="weread-body">
+                <ConnectionCard />
+
                 <section className="weread-card">
                     <h2 className="weread-card__title">{active} · 占位</h2>
                     <p className="weread-card__desc">

@@ -1,6 +1,7 @@
 import {Plugin, openTab} from "siyuan";
 import {createRoot, type Root} from "react-dom/client";
 import {WereadPanel} from "./panel";
+import {bindStorage} from "./lib/storage";
 import "./index.scss";
 
 const TAB_TYPE = "dashboard";
@@ -16,6 +17,8 @@ export default class WeReadPlugin extends Plugin {
     private mountElement: HTMLElement | null = null;
 
     async onload() {
+        // loadData/saveData 是 Plugin 实例方法，注入给 lib/storage 使用
+        bindStorage(this);
         this.addIcons(ICON_SYMBOLS);
 
         const plugin = this;
