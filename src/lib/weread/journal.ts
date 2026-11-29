@@ -5,7 +5,7 @@
  * @module dsh-weread/src/host/weread/journal
  */
 import type { JournalNote, JournalNoteLink, JournalPage } from '../../types.js'
-import { callAgent, WereadError } from './gateway.js'
+import { callAgent, WereadError } from '../gateway.js'
 import { parseReviews } from './parse.js'
 import { buildJournalNoteLink } from '../../readingLinks.js'
 export { buildJournalNoteLink } from '../../readingLinks.js'

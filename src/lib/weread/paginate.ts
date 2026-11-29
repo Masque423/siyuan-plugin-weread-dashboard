@@ -4,7 +4,7 @@
  * a truncated notebook list as a complete account history.
  * @module dsh-weread/src/host/weread/paginate
  */
-import { callAgent, WereadError } from './gateway.js'
+import { callAgent, WereadError } from '../gateway.js'
 
 const PAGE_SIZE = 300
 const MAX_PAGES = 40

@@ -1,31 +1,27 @@
 /**
- * Typed fetch helpers over the host's `/api/weread/*` routes.
+ * 前端数据层。
  *
- * Every route answers with the `Envelope<T>` shape, so a single `getJson` unwraps
- * success and turns a failure envelope into a thrown {@link ApiError}. AI routes
- * stream plain text instead, so they get a separate reader-based helper.
- * @module dsh-weread/client/api
+ * 上游这里是通过 `fetch('/api/weread/*')` 打宿主的 HTTP 路由；思源插件没有
+ * 路由层，所以本文件改为直接调用 `lib/api.ts` 里的函数。对外导出的名字与
+ * 签名保持与上游一致，UI 组件不需要任何改动。
+ *
+ * 错误统一成 {@link ApiError}：`WereadError`（网关/业务错误）原样带出 code，
+ * 其他异常归为 `weread/internal`——各 Tab 靠 code 决定展示哪句提示。
+ *
+ * @module dsh-weread/src/client/api
  */
 
-import {
-  DEFAULT_SHELF_MODE,
-  getAuthState,
-  maskKey,
-  readConfig,
-  saveApiKey as persistApiKey,
-  shelfModeOf,
-  writeConfig,
-} from '../lib/settings.js'
+import * as backend from '../lib/api.js'
+import { WereadError } from '../lib/gateway.js'
 import type {
   AuthStatus,
   BookDetail,
   BookProgress,
   BookshelfPayload,
   ChapterHighlights,
-  Envelope,
-  JournalPage,
   JournalCacheState,
   JournalNoteLink,
+  JournalPage,
   PopularHighlight,
   PublicReview,
   ReadingStats,
@@ -35,9 +31,6 @@ import type {
   ShelfMode,
   WereadSettings,
 } from '../types.js'
-
-/** Base path every JSON route shares. */
-const BASE = '/api/weread'
 
 /** A failure surfaced from an envelope, carrying the host's own code. */
 export class ApiError extends Error {
@@ -51,126 +44,125 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * GET one JSON route and unwrap its envelope.
- *
- * ── 移植说明（第 3 步）──
- * 上游这里走 `fetch('/api/weread/*')`，请求由 dsh 宿主端的路由处理。
- * 思源版没有 HTTP 路由层，数据改为在插件内直接调用 `lib/` 下的网关函数，
- * 因此本文件的传输层会在第 4 步重写。在此之前所有 JSON 路由统一抛
- * `weread/not-wired`，让各 Tab 走各自的错误/空状态，而不是静默返回假数据。
- *
- * @param path - path below {@link BASE}, with any query string already encoded.
- * @param signal - optional abort signal for cancellation.
- * @returns the success value; throws {@link ApiError} on a failure envelope.
- */
-async function getJson<T>(path: string, _signal?: AbortSignal): Promise<T> {
-  throw new ApiError('weread/not-wired', `数据层尚未接入（${path}），第 4 步实现`)
+/** 把业务异常翻译成 UI 认识的错误；未知异常也要带一个可判断的 code */
+async function call<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (error) {
+    if (error instanceof WereadError) {
+      throw new ApiError(error.code, error.message)
+    }
+    throw new ApiError('weread/internal', error instanceof Error ? error.message : String(error))
+  }
 }
 
-/** GET `/auth/status`. 本节已接真实存储，发请求前就能判断有没有 Key。 */
-export async function fetchAuthStatus(_signal?: AbortSignal): Promise<AuthStatus> {
-  const {state, masked} = await getAuthState()
-  return state === 'unset' ? {state} : {state, masked}
+/**
+ * 中断信号。
+ *
+ * 内核 forwardProxy 不支持请求中断，所以这里忽略 signal —— 保留参数是为了
+ * 不修改调用方（各 Tab 传了 signal，但取消只会让结果被丢弃）。
+ */
+type Signal = AbortSignal | undefined
+
+/** GET `/auth/status`. */
+export function fetchAuthStatus(_signal?: Signal): Promise<AuthStatus> {
+  return call(() => backend.getAuthStatus())
 }
 
 /** POST `/auth/key`; an empty key clears the stored credential. */
 export async function saveApiKey(apiKey: string): Promise<AuthStatus> {
-  const config = await persistApiKey(apiKey)
+  const status = await call(() => backend.setApiKey(apiKey))
   window.dispatchEvent(new Event('weread:credentials-changed'))
-  return config.apiKey === '' ? {state: 'unset'} : {state: 'unknown', masked: maskKey(config.apiKey)}
+  return status
 }
 
 /** GET `/shelf`. */
-export function fetchShelf(signal?: AbortSignal): Promise<ShelfBook[]> {
-  return getJson<ShelfBook[]>('/shelf', signal)
+export function fetchShelf(_signal?: Signal): Promise<ShelfBook[]> {
+  return call(() => backend.getShelf())
 }
 
 /** GET `/bookshelf` — the book-shelf source, folders and albums included. */
-export function fetchBookshelf(signal?: AbortSignal): Promise<BookshelfPayload> {
-  return getJson<BookshelfPayload>('/bookshelf', signal)
+export function fetchBookshelf(_signal?: Signal): Promise<BookshelfPayload> {
+  return call(() => backend.getBookshelf())
 }
 
-/** GET `/settings`. 已接真实存储（shelfMode 存在 saveData('settings') 里）。 */
-export async function fetchSettings(_signal?: AbortSignal): Promise<WereadSettings> {
-  const {shelfMode} = await readConfig()
-  return {shelfMode: shelfMode ?? DEFAULT_SHELF_MODE}
+/** GET `/settings`. */
+export function fetchSettings(_signal?: Signal): Promise<WereadSettings> {
+  return call(() => backend.getSettings())
 }
 
 /** POST `/settings`; returns the settings the host stored. */
-export async function saveSettings(patch: { shelfMode: ShelfMode }): Promise<WereadSettings> {
-  const next = await writeConfig({shelfMode: shelfModeOf(patch.shelfMode)})
-  return {shelfMode: shelfModeOf(next.shelfMode)}
+export function saveSettings(patch: { shelfMode: ShelfMode }): Promise<WereadSettings> {
+  return call(() => backend.setShelfMode(patch.shelfMode))
 }
 
 /**
  * GET `/progress-batch` for the given book ids.
  * @returns a map of bookId → progress, missing ids omitted.
  */
-export function fetchProgressBatch(
-  bookIds: readonly string[],
-  signal?: AbortSignal,
-): Promise<Record<string, BookProgress>> {
+export function fetchProgressBatch(bookIds: readonly string[], _signal?: Signal): Promise<Record<string, BookProgress>> {
   if (bookIds.length === 0) return Promise.resolve({})
-  const list = bookIds.map((id) => encodeURIComponent(id)).join(',')
-  return getJson<Record<string, BookProgress>>(`/progress-batch?bookIds=${list}`, signal)
+  return call(() => backend.getProgressBatch(bookIds))
 }
 
-/** GET `/book`. */
-export function fetchBook(bookId: string, signal?: AbortSignal): Promise<BookDetail> {
-  return getJson<BookDetail>(`/book?bookId=${encodeURIComponent(bookId)}`, signal)
+/** GET `/book?bookId=`. */
+export function fetchBook(bookId: string, _signal?: Signal): Promise<BookDetail> {
+  return call(() => backend.getBook(bookId))
 }
 
-/** GET `/highlights`, grouped by chapter. */
-export function fetchHighlights(bookId: string, signal?: AbortSignal): Promise<ChapterHighlights[]> {
-  return getJson<ChapterHighlights[]>(`/highlights?bookId=${encodeURIComponent(bookId)}`, signal)
+/** GET `/chapters?bookId=`. */
+export function fetchChapters(bookId: string, _signal?: Signal): Promise<unknown> {
+  return call(() => backend.getChapters(bookId))
 }
 
-/** GET `/reviews` (the user's own notes). */
-export function fetchReviews(bookId: string, signal?: AbortSignal): Promise<Review[]> {
-  return getJson<Review[]>(`/reviews?bookId=${encodeURIComponent(bookId)}`, signal)
+/** GET `/highlights?bookId=`. */
+export function fetchHighlights(bookId: string, _signal?: Signal): Promise<ChapterHighlights[]> {
+  return call(() => backend.getHighlights(bookId))
 }
 
-/** GET `/popular` (community highlights). */
-export function fetchPopular(bookId: string, signal?: AbortSignal): Promise<PopularHighlight[]> {
-  return getJson<PopularHighlight[]>(`/popular?bookId=${encodeURIComponent(bookId)}`, signal)
+/** GET `/reviews?bookId=`. */
+export function fetchReviews(bookId: string, _signal?: Signal): Promise<Review[]> {
+  return call(() => backend.getReviews(bookId))
 }
 
-/** GET `/public-reviews`. */
-export function fetchPublicReviews(bookId: string, signal?: AbortSignal): Promise<PublicReview[]> {
-  return getJson<PublicReview[]>(`/public-reviews?bookId=${encodeURIComponent(bookId)}`, signal)
+/** GET `/popular?bookId=`. */
+export function fetchPopular(bookId: string, _signal?: Signal): Promise<PopularHighlight[]> {
+  return call(() => backend.getPopular(bookId))
 }
 
-/** GET `/stats`; baseTime is epoch seconds and leaves the signal argument intact. */
-export function fetchStats(mode: ReadingStatsMode, signal?: AbortSignal, baseTime?: number): Promise<ReadingStats> {
-  const query = baseTime === undefined ? '' : `&baseTime=${encodeURIComponent(String(baseTime))}`
-  return getJson<ReadingStats>(`/stats?mode=${encodeURIComponent(mode)}${query}`, signal)
+/** GET `/public-reviews?bookId=`. */
+export function fetchPublicReviews(bookId: string, _signal?: Signal): Promise<PublicReview[]> {
+  return call(() => backend.getPublicReviews(bookId))
 }
 
-/** GET one page from a stable notebook snapshot; the first request omits it. */
-export function fetchJournalPage(cursor: number, signal?: AbortSignal, snapshot?: string): Promise<JournalPage> {
-  const query = snapshot === undefined ? '' : `&snapshot=${encodeURIComponent(snapshot)}`
-  return getJson<JournalPage>(`/journal-notes?cursor=${encodeURIComponent(String(cursor))}${query}`, signal)
+/** GET `/stats?mode=&baseTime=`. */
+export function fetchStats(mode: ReadingStatsMode, _signal?: Signal, baseTime?: number): Promise<ReadingStats> {
+  return call(() => backend.getStats(mode, baseTime))
 }
 
-/** Resolve a legacy cached highlight's original location only when clicked. */
-export function fetchJournalNoteLink(bookId: string, noteId: string, signal?: AbortSignal): Promise<JournalNoteLink> {
-  return getJson<JournalNoteLink>(`/journal-note-link?bookId=${encodeURIComponent(bookId)}&noteId=${encodeURIComponent(noteId)}`, signal)
+/** GET `/journal-notes?cursor=&snapshot=`. */
+export function fetchJournalPage(cursor: number, _signal?: Signal, snapshot?: string): Promise<JournalPage> {
+  return call(() => backend.getJournalNotes(cursor, snapshot))
+}
+
+/** GET `/journal-note-link?bookId=&noteId=`. */
+export function fetchJournalNoteLink(bookId: string, noteId: string, _signal?: Signal): Promise<JournalNoteLink> {
+  return call(() => backend.getJournalNoteLink(bookId, noteId))
 }
 
 /** Read cached notes; the host starts at most one automatic sync per day. */
-export function fetchJournalCache(signal?: AbortSignal): Promise<JournalCacheState> {
-  return getJson<JournalCacheState>('/journal-cache', signal)
+export function fetchJournalCache(_signal?: Signal): Promise<JournalCacheState> {
+  return call(() => backend.getJournalCache(false))
 }
 
 /** Explicit synchronization keeps the previous cache visible. */
-export async function refreshJournalCache(_signal?: AbortSignal): Promise<JournalCacheState> {
-  throw new ApiError('weread/not-wired', '笔记缓存同步尚未接入，第 4 步实现')
+export function refreshJournalCache(_signal?: Signal): Promise<JournalCacheState> {
+  return call(() => backend.getJournalCache(true))
 }
 
-/** GET `/heatmap` — a `YYYY-MM-DD → seconds` map for the last `months` months. */
-export function fetchHeatmap(year: number, signal?: AbortSignal): Promise<Record<string, number>> {
-  return getJson<Record<string, number>>(`/heatmap?year=${encodeURIComponent(String(year))}`, signal)
+/** GET `/heatmap?year=`. */
+export function fetchHeatmap(year: number, _signal?: Signal): Promise<Record<string, number>> {
+  return call(() => backend.getHeatmap(year))
 }
 
 /** AI task names the streaming route accepts. */
@@ -191,27 +183,20 @@ export interface AiStreamOptions {
  */
 export const AI_INTERRUPT_MARKER = '[生成中断'
 
-/** 第 3 步的开关：AI 传输层尚未接入，第 6 步置为 true 并改写请求地址 */
+/** 第 4 步的开关：AI 传输层尚未接入，第 6 步置为 true 并改写请求地址 */
 const AI_WIRED = false
 
 /**
  * POST `/ai` and stream the answer incrementally.
  *
- * The response is `text/plain`; each chunk may split a multi-byte character, so
- * decoding uses a `TextDecoder` in streaming mode. `onChunk` receives the growing
- * accumulated text after every non-empty delta, which drives the typing effect.
- *
- * A pre-stream failure comes back as a JSON envelope (non-OK status), reported here
- * as {@link ApiError}; a mid-stream failure arrives inside the text and is the
- * caller's to detect via {@link AI_INTERRUPT_MARKER}.
+ * 第 6 步会把请求换成直连用户自配的 OpenAI 兼容接口；下面的流式解析逻辑
+ * （chunk 可能切断多字节字符，用 TextDecoder 的 streaming 模式）可以直接复用。
  *
  * @param options - task + optional book/provider/model and an abort signal.
  * @param onChunk - called with the full text so far after each delta.
  * @returns the complete accumulated text when the stream closes.
  */
 export async function streamAi(options: AiStreamOptions, onChunk: (text: string) => void): Promise<string> {
-  // 第 3 步：AI 仍指向宿主的 `/api/weread/ai`，该路由在本插件里不存在。
-  // 第 6 步会把请求换成直连用户自配的 OpenAI 兼容接口，下面的流式解析逻辑可复用。
   if (!AI_WIRED) {
     throw new ApiError('weread/not-wired', 'AI 模块将在第 6 步接入')
   }
@@ -221,7 +206,7 @@ export async function streamAi(options: AiStreamOptions, onChunk: (text: string)
     body.provider = options.provider
     body.model = options.model
   }
-  const response = await fetch(`${BASE}/ai`, {
+  const response = await fetch('/api/weread/ai', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -234,8 +219,8 @@ export async function streamAi(options: AiStreamOptions, onChunk: (text: string)
     let message = `AI 生成失败（HTTP ${response.status}）`
     let code = 'weread/ai-failed'
     try {
-      const envelope = (await response.json()) as Envelope<unknown>
-      if (!envelope.ok) {
+      const envelope = (await response.json()) as { ok: boolean; error?: { code: string; message: string } }
+      if (!envelope.ok && envelope.error) {
         message = envelope.error.message
         code = envelope.error.code
       }

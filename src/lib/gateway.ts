@@ -91,7 +91,7 @@ function isTimeoutMessage(message: string): boolean {
  * @param apiName 形如 `/shelf/sync`
  * @param params 平铺的业务参数，与 api_name 同级展开
  */
-export async function callAgent<T = unknown>(
+export async function callAgentWithMeta<T = unknown>(
     apiName: string,
     params: Record<string, unknown> = {},
     options: CallOptions = {},
@@ -234,4 +234,21 @@ export async function probeForwardProxy(
         elapsedMs: data.elapsed,
         bodyBytes: typeof data.body === "string" ? data.body.length : 0,
     };
+}
+
+/**
+ * 与上游 `callAgent` 同签名：返回解析后的 JSON 本体。
+ *
+ * 上游的解析/分页/笔记流都直接消费这个返回值，签名保持 `Promise<T>`
+ * 才能让那些文件零改动。需要 HTTP 状态等元信息时用 {@link callAgentWithMeta}。
+ *
+ * 第三个参数在 `paginate.ts` / `journal.ts` 里传的是 AbortSignal（上游用它中断
+ * 请求）；内核 forwardProxy 不支持中断，这里保留参数位置并忽略。
+ */
+export function callAgent<T = unknown>(
+    apiName: string,
+    params: Record<string, unknown> = {},
+    _signalOrOptions?: AbortSignal | CallOptions,
+): Promise<T> {
+    return callAgentWithMeta<T>(apiName, params).then((result) => result.json)
 }

@@ -2,12 +2,16 @@
  * Account-scoped JSON journal cache with host-owned stale-while-refresh sync.
  * A successful snapshot is retained until its replacement is complete; first-load
  * checkpoints let a restarted host resume without rescanning completed pages.
- * @module dsh-weread/src/host/store/journalCache
+ *
+ * 移植说明：上游把每个账号的缓存写成 $DSH_HOME 下的独立 JSON 文件（原子 rename、
+ * 0600 权限）。浏览器里没有文件系统，改为存进思源插件存储的单个键
+ * `journal-cache` 下，形如 `{version: 2, accounts: {<账号 hash>: record}}`，
+ * 账号隔离与记录校验逻辑原样保留。
+ * @module dsh-weread/src/lib/store/journalCache
  */
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, chmod, readFile, writeFile, rename, unlink } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
 import type { JournalCacheState, JournalNote, JournalPage } from '../../types.js'
+import { readStorage, writeStorage } from '../storage.js'
+import { sha256Hex } from '../util/sha256.js'
 
 export const JOURNAL_TTL = 24 * 60 * 60_000
 export const JOURNAL_RETRY = 5 * 60_000
@@ -44,7 +48,8 @@ export interface JournalCacheDeps {
   storage: JournalCacheStorage
   fetchBooks(apiKey: string): Promise<Book[]>
   fetchPage(books: readonly Book[], cursor: number, apiKey: string): Promise<JournalPage>
-  assertAccount?: (apiKey: string) => void
+  /** 允许异步：插件的配置读取是异步的 */
+  assertAccount?: (apiKey: string) => void | Promise<void>
   now?: () => number
 }
 interface Entry {
@@ -89,16 +94,7 @@ function legacyMatches(notes: readonly JournalNote[], revision: BookRevision, up
 
 /** Hashes are storage identities only and never enter response DTOs. */
 export function journalAccount(apiKey: string): string {
-  return createHash('sha256').update(apiKey).digest('hex')
-}
-
-/** Restrict rename/unlink destinations to exactly the intended cache directory. */
-function cachePath(directory: string, name: string): string {
-  const path = resolve(directory, name)
-  if (dirname(path) !== directory || !/^[a-f0-9]{64}(?:\.[a-f0-9-]+\.tmp)?\.json$/.test(name)) {
-    throw new Error('Invalid journal cache path')
-  }
-  return path
+  return sha256Hex(apiKey)
 }
 
 function validState(value: unknown): value is JournalCacheState {
@@ -111,40 +107,49 @@ function validState(value: unknown): value is JournalCacheState {
     && typeof state.hasCache === 'boolean' && typeof state.error === 'string'
 }
 
-/** Atomic same-directory replacement, with no database or note truncation. */
-export function createJournalFileStorage(configFile: string): JournalCacheStorage {
-  const directory = resolve(dirname(configFile), 'journal-cache')
+/** 插件存储里的缓存桶：一个键装所有账号，按 hash 隔离 */
+interface JournalCacheBucket {
+  version: 2
+  accounts: Record<string, JournalCacheRecord>
+}
+
+/** 校验一条从存储读出的记录，修复可修复的字段（checkpoint 不合法就丢弃） */
+function sanitizeRecord(raw: unknown): JournalCacheRecord | undefined {
+  const record = raw as JournalCacheRecord
+  if (record === null || typeof record !== 'object' || record.version !== 1
+    || !validState(record.state) || !Number.isFinite(record.lastAttempt)) return undefined
+  const checkpoint = record.checkpoint
+  if (checkpoint !== undefined && (!Array.isArray(checkpoint.books) || !Array.isArray(checkpoint.notes)
+    || !Number.isSafeInteger(checkpoint.cursor) || checkpoint.cursor < 0 || checkpoint.cursor > checkpoint.books.length
+    || !validState({ ...record.state, notes: checkpoint.notes })
+    || !Number.isFinite(checkpoint.scannedBooks) || !Number.isFinite(checkpoint.failedBooks))) {
+    delete record.checkpoint
+  }
+  return record
+}
+
+/**
+ * 思源插件存储版实现：读写 `saveData('journal-cache')` 下的 accounts 映射。
+ * 单账号是常态，多账号时也只是多一个键，不会互相覆盖。
+ */
+export function createJournalPluginStorage(storageName = 'journal-cache'): JournalCacheStorage {
+  const readBucket = async (): Promise<JournalCacheBucket> => {
+    const raw = await readStorage<JournalCacheBucket>(storageName)
+    if (raw === null || typeof raw !== 'object' || raw.version !== 2
+      || raw.accounts === null || typeof raw.accounts !== 'object' || Array.isArray(raw.accounts)) {
+      return { version: 2, accounts: {} }
+    }
+    return raw
+  }
   return {
     async load(account) {
-      const path = cachePath(directory, `${account}.json`)
-      let record: JournalCacheRecord
-      try {
-        record = JSON.parse(await readFile(path, 'utf8')) as JournalCacheRecord
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT' || error instanceof SyntaxError) return undefined
-        throw error
-      }
-      if (record === null || typeof record !== 'object' || record.version !== 1 || !validState(record.state) || !Number.isFinite(record.lastAttempt)) return undefined
-      const checkpoint = record.checkpoint
-      if (checkpoint !== undefined && (!Array.isArray(checkpoint.books) || !Array.isArray(checkpoint.notes)
-        || !Number.isSafeInteger(checkpoint.cursor) || checkpoint.cursor < 0 || checkpoint.cursor > checkpoint.books.length
-        || !validState({ ...record.state, notes: checkpoint.notes }) || !Number.isFinite(checkpoint.scannedBooks) || !Number.isFinite(checkpoint.failedBooks))) {
-        delete record.checkpoint
-      }
-      return record
+      const bucket = await readBucket()
+      return sanitizeRecord(bucket.accounts[account])
     },
     async save(account, record) {
-      const path = cachePath(directory, `${account}.json`)
-      const temporary = cachePath(directory, `${account}.${randomUUID()}.tmp.json`)
-      await mkdir(directory, { recursive: true, mode: 0o700 })
-      await chmod(directory, 0o700)
-      try {
-        await writeFile(temporary, JSON.stringify(record), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-        // Both resolved absolute paths were checked against the intended directory.
-        await rename(temporary, path)
-      } finally {
-        await unlink(temporary).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
-      }
+      const bucket = await readBucket()
+      bucket.accounts[account] = record
+      await writeStorage(storageName, bucket)
     },
   }
 }
@@ -181,10 +186,10 @@ export function createJournalCache(deps: JournalCacheDeps) {
     let checkpointAt = now()
     try {
       const resume = !keepGood ? entry.checkpoint : undefined
-      deps.assertAccount?.(apiKey)
+      await deps.assertAccount?.(apiKey)
       const books = resume?.books ?? await deps.fetchBooks(apiKey)
       const totalBooks = resume?.totalBooks ?? books.length
-      deps.assertAccount?.(apiKey)
+      await deps.assertAccount?.(apiKey)
       const grouped = new Map<string, JournalNote[]>()
       for (const note of previous.notes) {
         const notes = grouped.get(note.bookId) ?? []
@@ -215,9 +220,9 @@ export function createJournalCache(deps: JournalCacheDeps) {
       let failedBooks = resume?.failedBooks ?? 0
       entry.state = { ...entry.state, totalBooks, scannedBooks, failedBooks }
       while (cursor < changed.length) {
-        deps.assertAccount?.(apiKey)
+        await deps.assertAccount?.(apiKey)
         const page = await deps.fetchPage(changed, cursor, apiKey)
-        deps.assertAccount?.(apiKey)
+        await deps.assertAccount?.(apiKey)
         for (const note of page.notes) collected.set(note.id, note)
         // Page failures are aggregate: promote no revisions from a failed page,
         // so none of its books can silently become permanently cached partials.
