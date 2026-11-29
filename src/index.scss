@@ -60,3 +60,62 @@
   border-radius: 4px;
   background: var(--b3-scroll-color, rgba(0, 0, 0, 0.18));
 }
+
+/* ---------- 设置面板里的自定义控件 ---------- */
+/* 思源的 .fn__size200 把设置项控件钉成 200px 且不收缩，这里覆盖成整行 */
+/* 思源的设置项是 flex + nowrap，整行控件会把标题列挤成 0 宽；
+   只对含我们整行控件的那几项开启换行，标题在上、控件在下。 */
+.b3-label.config-item:has(> .weread-settings-field) {
+  flex-wrap: wrap;
+}
+
+.b3-label .weread-settings-field {
+  width: 100%;
+  /* 占满一整行；不能写 flex:1，否则会和左侧标题列抢宽度 */
+  flex: 0 0 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  margin-top: 6px;
+}
+
+.weread-settings-key {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.weread-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.weread-settings-row .b3-text-field {
+  min-width: 0;
+}
+
+.weread-settings-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.weread-status {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--b3-theme-on-surface);
+  word-break: break-all;
+}
+
+.weread-status--ok {
+  color: var(--b3-theme-primary);
+}
+
+.weread-status--bad {
+  color: var(--b3-theme-error);
+}
+
+.weread-status--idle {
+  color: var(--b3-theme-on-surface);
+}

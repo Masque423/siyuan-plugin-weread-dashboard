@@ -3,6 +3,7 @@ import {createRoot, type Root} from "react-dom/client";
 import {WereadPanel} from "./client/entry.js";
 import {injectStyles} from "./client/styles.js";
 import {bindStorage} from "./lib/storage";
+import {createSettingsPanel} from "./settingsPanel";
 import "./index.scss";
 
 const TAB_TYPE = "dashboard";
@@ -56,8 +57,18 @@ export default class WeReadPlugin extends Plugin {
             icon: "iconWeread",
             title: this.t("openDashboard", "打开微信读书看板"),
             position: "right",
+            contextMenu: (menu) => {
+                menu.addItem({
+                    icon: "iconSettings",
+                    label: this.t("openSettings", "微信读书设置"),
+                    click: () => this.openSetting(),
+                });
+            },
             callback: () => this.openDashboard(),
         });
+
+        // 思源原生设置面板：API Key 校验、书架数据源、AI 三项
+        this.setting = createSettingsPanel();
     }
 
     async onunload() {
