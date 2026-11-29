@@ -1,0 +1,8 @@
+node_modules/
+dist/
+package.zip
+# 开发模式产物（思源运行时则从这里加载）
+/index.js
+/index.css
+/i18n/
+.DS_Store
