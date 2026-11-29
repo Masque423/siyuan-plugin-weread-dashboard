@@ -8,7 +8,8 @@
     "dev": "webpack --config webpack.config.js --mode development",
     "build": "webpack --config webpack.config.js --mode production",
     "test:types": "tsc --noEmit",
-    "check:ui": "node tools/check-ui.mjs"
+    "check:ui": "node tools/check-ui.mjs",
+    "shots": "node tools/shots.mjs"
   },
   "devDependencies": {
     "@types/react": "^18.3.18",

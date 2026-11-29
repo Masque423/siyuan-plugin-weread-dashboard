@@ -8,7 +8,9 @@
     "all"
   ],
   "frontends": [
-    "all"
+    "desktop",
+    "desktop-window",
+    "browser-desktop"
   ],
   "displayName": {
     "default": "WeRead Dashboard",

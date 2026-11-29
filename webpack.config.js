@@ -33,6 +33,8 @@ module.exports = (env, argv) => {
                 patterns: [
                     ...packageImagePatterns,
                     {from: "README.md", to: "./dist/", noErrorOnMissing: true},
+                    // README 里引用的截图，一起带上，安装后看文档不会出现裂图
+                    {from: "docs/", to: "./dist/docs/", noErrorOnMissing: true},
                     {from: "plugin.json", to: "./dist/"},
                     {from: "src/i18n/", to: "./dist/i18n/"},
                 ],
