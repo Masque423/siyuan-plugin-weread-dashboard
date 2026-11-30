@@ -184,7 +184,7 @@ export function createSettingsPanel(): Setting {
     // ── 3-5. AI（OpenAI 兼容） ─────────────────────────────────────────
     setting.addItem({
         title: "AI 接口地址",
-        description: "OpenAI 兼容的 baseURL，例如 https://api.deepseek.com/v1。留空表示不使用 AI 功能。",
+        description: "OpenAI 兼容的 baseURL，例如 https://api.deepseek.com/v1。存在「设置 → 密钥和变量」的变量 WEREAD_AI_BASE_URL，也可直接在那里改。留空表示不使用 AI 功能。",
         direction: "column",
         createActionElement: () => {
             baseUrlInput = el("input", "b3-text-field fn__block weread-settings-field");
@@ -220,7 +220,7 @@ export function createSettingsPanel(): Setting {
 
     setting.addItem({
         title: "AI 模型",
-        description: "例如 deepseek-chat、gpt-4o-mini。三项都填齐后 AI 按钮才可用。",
+        description: "例如 deepseek-chat、gpt-4o-mini。存在变量 WEREAD_AI_MODEL。三项都填齐后 AI 按钮才可用。",
         direction: "column",
         createActionElement: () => {
             modelInput = el("input", "b3-text-field fn__block weread-settings-field");

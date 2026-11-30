@@ -7,8 +7,13 @@
  * `conf/conf.json`（实测落盘是 32 字节密文，不是明文），前端通过
  * `plugin.getSecret(name)` 拿到运行时明文，这是官方给插件放密钥的位置。
  *
- * 内核只提供 `POST /api/setting/setSecrets`（merge 语义），没有删除接口；
- * 删除 = 把值写成空串。
+ * 与「变量」的分工：密文（需要藏起来的值）放密钥库，非敏感的配置放变量库
+ * （`WEREAD_AI_BASE_URL` / `WEREAD_AI_MODEL` 这类），两者都在「设置 → 密钥和变量」
+ * 这同一个页面里，用户一处配完。
+ *
+ * 两个写入接口的语义都是**整表替换**而不是按名合并（实测：只发一条会冲掉其余全部），
+ * 所以写入前必须现读全量、客户端合并后再提交。密钥它没有单独的删除接口，
+ * 删一条 = 整表重写时把它排除掉。
  *
  * @module dsh-weread/src/lib/secrets
  */
@@ -21,15 +26,34 @@ export const SECRET_WEREAD_KEY = "WEREAD_API_KEY";
 /** AI 接口 Key 在密钥库里的名字 */
 export const SECRET_AI_KEY = "WEREAD_AI_KEY";
 
+/** AI 接口地址在变量库里的名字（非敏感，明文存放） */
+export const VARIABLE_AI_BASE_URL = "WEREAD_AI_BASE_URL";
+
+/** AI 模型名在变量库里的名字 */
+export const VARIABLE_AI_MODEL = "WEREAD_AI_MODEL";
+
 /** 由 index.tsx 注入 Plugin 实例（它的 getSecret 读的是内核下发的配置） */
 interface SecretReader {
     getSecret(name: string): string;
+    getVariable(name: string): string;
 }
 
 let reader: SecretReader | null = null;
 
 export function bindSecrets(target: SecretReader): void {
     reader = target;
+}
+
+/** 读取变量明文；没绑定或读取失败时返回空串 */
+export function readVariable(name: string): string {
+    if (reader === null || typeof reader.getVariable !== "function") {
+        return "";
+    }
+    try {
+        return (reader.getVariable(name) ?? "").trim();
+    } catch {
+        return "";
+    }
 }
 
 /** 读取密钥明文；没绑定或读取失败时返回空串 */
@@ -141,6 +165,66 @@ export async function deleteSecrets(names: readonly string[]): Promise<void> {
         const remaining = items.filter((item) => !names.includes(item.name));
         items.length = 0;
         items.push(...remaining);
+    }
+}
+
+/** 变量条目 */
+interface VariableItem {
+    name: string;
+    value: string;
+}
+
+/** 现读全部变量（内核实况优先，失败退回页面镜像） */
+async function currentVariables(): Promise<VariableItem[]> {
+    try {
+        const response = await fetchSyncPost("/api/setting/getSection", {namespace: "variables"});
+        const items = (response as {data?: {conf?: {variables?: {items?: VariableItem[]}}}})
+            ?.data?.conf?.variables?.items;
+        if (Array.isArray(items)) {
+            return items
+                .map((item) => ({name: String(item.name ?? ""), value: String(item.value ?? "")}))
+                .filter((item) => item.name !== "");
+        }
+    } catch {
+        // 读不到就用镜像兜底
+    }
+    const mirrored = (window as unknown as {siyuan?: {config?: {variables?: {items?: VariableItem[]}}}})
+        .siyuan?.config?.variables?.items;
+    return Array.isArray(mirrored) ? mirrored : [];
+}
+
+/** 写入（或删除）若干变量；整表提交，其余变量原样保留 */
+export async function writeVariables(patch: Record<string, string | null>): Promise<void> {
+    const current = await currentVariables();
+    const merged = current.filter((item) => {
+        const next = patch[item.name];
+        return next !== null; // null 表示删除
+    });
+    for (const [name, value] of Object.entries(patch)) {
+        if (value === null) {
+            continue;
+        }
+        const found = merged.find((item) => item.name === name);
+        if (found === undefined) {
+            merged.push({name, value});
+        } else {
+            found.value = value;
+        }
+    }
+    let response: {code: number, msg: string};
+    try {
+        response = await fetchSyncPost("/api/setting/setVariables", {items: merged});
+    } catch (error) {
+        throw new Error(`写入变量失败：${String(error)}`);
+    }
+    if (response.code !== 0) {
+        throw new Error(`写入变量失败：${response.msg || "未知错误"}`);
+    }
+    const mirrored = (window as unknown as {siyuan?: {config?: {variables?: {items?: VariableItem[]}}}})
+        .siyuan?.config?.variables?.items;
+    if (Array.isArray(mirrored)) {
+        mirrored.length = 0;
+        mirrored.push(...merged);
     }
 }
 

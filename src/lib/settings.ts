@@ -13,7 +13,17 @@
  */
 
 import type {ShelfMode} from "../types.js";
-import {deleteSecrets, readSecret, SECRET_AI_KEY, SECRET_WEREAD_KEY, writeSecrets} from "./secrets.js";
+import {
+    deleteSecrets,
+    readSecret,
+    readVariable,
+    SECRET_AI_KEY,
+    SECRET_WEREAD_KEY,
+    VARIABLE_AI_BASE_URL,
+    VARIABLE_AI_MODEL,
+    writeSecrets,
+    writeVariables,
+} from "./secrets.js";
 import {readStorage, writeStorage} from "./storage.js";
 
 const STORAGE_NAME = "settings";
@@ -103,18 +113,30 @@ async function migrateLegacyKeys(stored: PersistedConfig): Promise<void> {
         if (Object.keys(patch).length > 0) {
             await writeSecrets(patch);
         }
+        const variables: Record<string, string> = {};
+        if (stored.aiBaseURL !== undefined && readVariable(VARIABLE_AI_BASE_URL) === "") {
+            variables[VARIABLE_AI_BASE_URL] = stored.aiBaseURL;
+            moved.push("aiBaseURL");
+        }
+        if (stored.aiModel !== undefined && readVariable(VARIABLE_AI_MODEL) === "") {
+            variables[VARIABLE_AI_MODEL] = stored.aiModel;
+            moved.push("aiModel");
+        }
+        if (Object.keys(variables).length > 0) {
+            await writeVariables(variables);
+        }
     } catch {
         // 密钥库暂时不可用：保留明文，下次再试
         return;
     }
     migrationTried = true;
-    if (moved.length === 0) {
-        // 没有要搬的，顺手把空字段清掉
-        if (stored.apiKey === undefined && stored.aiApiKey === undefined) {
-            return;
-        }
+    if (moved.length === 0
+        && stored.apiKey === undefined && stored.aiApiKey === undefined
+        && stored.aiBaseURL === undefined && stored.aiModel === undefined) {
+        return;
     }
-    const {apiKey: _legacy, aiApiKey: _legacyAi, ...rest} = stored;
+    // 搬完就把 settings 里的这些字段清掉，避免两处都有值
+    const {apiKey: _legacy, aiApiKey: _legacyAi, aiBaseURL: _legacyUrl, aiModel: _legacyModel, ...rest} = stored;
     await writeStorage(STORAGE_NAME, rest);
 }
 
@@ -126,11 +148,14 @@ export async function readConfig(): Promise<WereadConfig> {
     if (stored.proxy !== undefined) {
         config.proxy = stored.proxy;
     }
-    if (stored.aiBaseURL !== undefined) {
-        config.aiBaseURL = stored.aiBaseURL;
+    // AI 地址与模型存在变量库；旧版本存在 settings 里的值由 migrateLegacyKeys 搬走
+    const baseURL = readVariable(VARIABLE_AI_BASE_URL) || stored.aiBaseURL;
+    if (baseURL !== undefined && baseURL !== "") {
+        config.aiBaseURL = baseURL;
     }
-    if (stored.aiModel !== undefined) {
-        config.aiModel = stored.aiModel;
+    const model = readVariable(VARIABLE_AI_MODEL) || stored.aiModel;
+    if (model !== undefined && model !== "") {
+        config.aiModel = model;
     }
     if (stored.shelfMode !== undefined) {
         config.shelfMode = stored.shelfMode;
@@ -172,15 +197,23 @@ export async function writeConfig(patch: Partial<WereadConfig>): Promise<WereadC
     if (toDelete.length > 0) {
         await deleteSecrets(toDelete);
     }
+    // AI 地址与模型写变量库（与密钥同在「设置 → 密钥和变量」，空串表示删除）
+    const variablePatch: Record<string, string | null> = {};
+    if (patch.aiBaseURL !== undefined) {
+        const value = patch.aiBaseURL.trim();
+        variablePatch[VARIABLE_AI_BASE_URL] = value === "" ? null : value;
+    }
+    if (patch.aiModel !== undefined) {
+        const value = patch.aiModel.trim();
+        variablePatch[VARIABLE_AI_MODEL] = value === "" ? null : value;
+    }
+    if (Object.keys(variablePatch).length > 0) {
+        await writeVariables(variablePatch);
+    }
+
     const persistedPatch: PersistedConfig = {};
     if (patch.proxy !== undefined) {
         persistedPatch.proxy = patch.proxy;
-    }
-    if (patch.aiBaseURL !== undefined) {
-        persistedPatch.aiBaseURL = patch.aiBaseURL;
-    }
-    if (patch.aiModel !== undefined) {
-        persistedPatch.aiModel = patch.aiModel;
     }
     if (patch.shelfMode !== undefined) {
         persistedPatch.shelfMode = patch.shelfMode;
@@ -188,6 +221,8 @@ export async function writeConfig(patch: Partial<WereadConfig>): Promise<WereadC
     const merged = normalize({...normalize(await readStorage<PersistedConfig>(STORAGE_NAME)), ...persistedPatch});
     delete merged.apiKey;
     delete merged.aiApiKey;
+    delete merged.aiBaseURL;
+    delete merged.aiModel;
     await writeStorage(STORAGE_NAME, merged);
     return readConfig();
 }
