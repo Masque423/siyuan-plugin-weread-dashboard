@@ -20,26 +20,43 @@ const TAB_TYPE = "dashboard";
  * 「此页签的插件暂不可用或无法确定归属」。
  */
 
-/** 关掉标签页后保留面板实例的时长：这段时间内重开是秒开 */
-const KEEP_ALIVE_MS = 10 * 60_000;
-
 /** 离开超过这个时长再回来，主动刷新一次数据，避免看到过期内容 */
 const FRESH_MS = 5 * 60_000;
+
+/** 关掉的标签页最多留几个实例（再开新的按最旧释放），分屏反复开关也不会越攒越多 */
+const MAX_PARKED = 3;
 
 const ICON_SYMBOLS = `<symbol id="iconWeread" viewBox="0 0 32 32">
 <path d="M16 22.6c-2.2-1.4-5-2.1-8.2-2.1-.8 0-1.3-.5-1.3-1.3V8.1c0-.8.5-1.3 1.3-1.3 2.9 0 5.6.7 7.6 2 1.4-.9 3-1.5 4.6-1.8v2.1c-1.3.3-2.5.8-3.6 1.5v9.6c1-.5 2-1 3.1-1.3V22.6zm3.4 0v-3.1c2.4.2 4.6.8 6.3 1.8-2 1.5-3.3 3.5-3.9 5.9-1.9-.9-3.1-2.5-3.1-4.6h.7z"/>
 <path d="M25.1 9.2c-1.6 0-2.9 1.3-2.9 2.9 0 1.6 1.3 2.9 2.9 2.9s2.9-1.3 2.9-2.9c0-1.6-1.3-2.9-2.9-2.9zm0 1.6c.7 0 1.3.6 1.3 1.3s-.6 1.3-1.3 1.3-1.3-.6-1.3-1.3.6-1.3 1.3-1.3z"/>
 </symbol>`;
 
+/**
+ * 一个标签页里的面板实例。
+ *
+ * 分屏会让同一个插件类型同时存在多个标签页，全局只有一个 React 树时，第二块
+ * 分屏挂载会把整棵树从第一块搬走，左边留下空白。所以这里一个标签页一棵树。
+ *
+ * 关标签页时思源**不会**调 addTab 的 destroy（实测：没有回调），host 被移除后
+ * 实例只是变成“挂空”，树本身还在。下次挂载时按 host 是否还在文档里把这种实例
+ * 收养回来——重开是秒开，和原来「保活」的观感一致。
+ */
+interface PanelInstance {
+    /** 当前所在的标签页元素；标签页被关掉后指向已移除的节点 */
+    host: HTMLElement | null;
+    /** 自建挂载点（React 树挂在这上面，不直接挂在思源的标签页元素上） */
+    element: HTMLElement;
+    root: Root;
+    /** 上一次真正挂在标签页上的时刻；0 表示从没挂过 */
+    mountedAt: number;
+}
+
 export default class WeReadPlugin extends Plugin {
     declare i18n: Record<string, string>;
-    private root: Root | null = null;
-    /** React 树的常驻挂载点，在标签页元素与隐藏容器之间搬家 */
-    private mountElement: HTMLElement | null = null;
-    /** 面板已关闭时的隐藏容器 */
-    private holder: HTMLElement | null = null;
-    private releaseTimer: number | null = null;
-    private detachedAt = 0;
+    /** 标签页元素 → 实例 */
+    private readonly panels = new WeakMap<HTMLElement, PanelInstance>();
+    /** 所有活着的实例（含标签页已关掉的），卸载时统一释放 */
+    private readonly live = new Set<PanelInstance>();
 
     async onload() {
         // loadData/saveData 是 Plugin 实例方法，注入给 lib/storage 使用
@@ -62,9 +79,6 @@ export default class WeReadPlugin extends Plugin {
                 }
                 plugin.attachPanel(element);
             },
-            destroy() {
-                plugin.detachPanel();
-            },
         });
 
         this.addTopBar({
@@ -86,7 +100,9 @@ export default class WeReadPlugin extends Plugin {
     }
 
     async onunload() {
-        this.releasePanel();
+        for (const panel of [...this.live]) {
+            this.releasePanel(panel);
+        }
         // 面板状态在模块级，卸载时要一并撤掉，否则回放定时器还在跑
         disposeAiStreams();
         // 插件被禁用/卸载时把自己注入的样式一起撤掉，避免残留污染
@@ -110,66 +126,92 @@ export default class WeReadPlugin extends Plugin {
      * 挂载面板。
      *
      * React 树挂在自建的 `.weread-panel-mount` 上，而不是直接挂在思源给的
-     * 标签页元素上——这样关掉标签页时可以把整棵树搬进隐藏容器保住，
-     * 重开时再搬回来：组件状态、已解码的封面、画好的热力图都还在，
-     * 不会出现“每次重开都重新加载”的观感。
+     * 标签页元素上——这样关掉标签页时整棵树还能留着，重开直接搬回来：
+     * 组件状态、已解码的封面、画好的热力图都在，不会“每次重开都重新加载”。
      */
     private attachPanel(host: HTMLElement) {
         host.classList.add("weread-host");
-        if (this.releaseTimer !== null) {
-            window.clearTimeout(this.releaseTimer);
-            this.releaseTimer = null;
+        const existing = this.panels.get(host);
+        if (existing !== undefined) {
+            this.mountInto(existing, host);
+            return;
         }
-        if (this.mountElement === null) {
-            this.mountElement = document.createElement("div");
-            this.mountElement.className = "weread-panel-mount";
-            this.root = createRoot(this.mountElement);
-            this.root.render(<WereadPanel />);
-        } else if (this.detachedAt > 0 && Date.now() - this.detachedAt > FRESH_MS) {
-            // 离开太久，数据可能过期：让面板重新拉一轮（命中缓存的会立刻返回）。
-            // 先过一遍 readConfig：面板关着的时候 Key 可能被改过，它会把
-            // 上一个账号的缓存作废并自己派发一次变更事件，这里再派发一次只是
-            // 为了强制重拉（reset 是幂等的）。
+        const panel = this.takeParked() ?? this.createPanel();
+        this.mountInto(panel, host);
+        this.pruneParked(panel);
+    }
+
+    /** 新建一棵面板树（还没挂到标签页上） */
+    private createPanel(): PanelInstance {
+        const element = document.createElement("div");
+        element.className = "weread-panel-mount";
+        const root = createRoot(element);
+        root.render(<WereadPanel />);
+        const panel: PanelInstance = {host: null, element, root, mountedAt: 0};
+        this.live.add(panel);
+        return panel;
+    }
+
+    /** 挂到标签页上；离开太久再回来时先让数据重拉一轮 */
+    private mountInto(panel: PanelInstance, host: HTMLElement) {
+        if (panel.mountedAt > 0 && Date.now() - panel.mountedAt > FRESH_MS) {
+            // 离开太久，数据可能过期。先过一遍 readConfig：面板不在的时候 Key
+            // 可能被改过，它会把上一个账号的缓存作废并自己派发一次变更事件；
+            // 这里再派发一次只是为了强制重拉（reset 是幂等的）。
             void readConfig().then(() => {
                 window.dispatchEvent(new Event("weread:credentials-changed"));
             });
         }
-        this.detachedAt = 0;
-        host.appendChild(this.mountElement);
+        if (panel.host !== null && panel.host !== host) {
+            this.panels.delete(panel.host);
+        }
+        panel.host = host;
+        panel.mountedAt = Date.now();
+        host.appendChild(panel.element);
+        this.panels.set(host, panel);
     }
 
-    /** 标签页关闭：保留实例到隐藏容器，超时才释放 */
-    private detachPanel() {
-        if (this.mountElement === null) {
-            return;
+    /** 找一个标签页已经关掉（host 不在文档里）的实例收养，重开就是秒开 */
+    private takeParked(): PanelInstance | undefined {
+        let best: PanelInstance | undefined;
+        for (const panel of this.live) {
+            if (panel.host === null || panel.host.isConnected) {
+                continue;
+            }
+            if (best === undefined || panel.mountedAt < best.mountedAt) {
+                best = panel;
+            }
         }
-        if (this.holder === null) {
-            this.holder = document.createElement("div");
-            this.holder.className = "weread-holder";
-            this.holder.style.display = "none";
-            document.body.appendChild(this.holder);
-        }
-        this.holder.appendChild(this.mountElement);
-        this.detachedAt = Date.now();
-        if (this.releaseTimer !== null) {
-            window.clearTimeout(this.releaseTimer);
-        }
-        this.releaseTimer = window.setTimeout(() => this.releasePanel(), KEEP_ALIVE_MS);
+        return best;
     }
 
-    /** 真正卸载 React 树并清理常驻节点 */
-    private releasePanel() {
-        if (this.releaseTimer !== null) {
-            window.clearTimeout(this.releaseTimer);
-            this.releaseTimer = null;
+    /** 关掉的实例留几个就够，其余释放，避免反复开关分屏越攒越多 */
+    private pruneParked(current: PanelInstance) {
+        const parked: PanelInstance[] = [];
+        for (const panel of this.live) {
+            if (panel === current || panel.host === null || panel.host.isConnected) {
+                continue;
+            }
+            parked.push(panel);
         }
-        this.root?.unmount();
-        this.root = null;
-        this.mountElement?.remove();
-        this.mountElement = null;
-        this.holder?.remove();
-        this.holder = null;
-        this.detachedAt = 0;
+        parked.sort((a, b) => a.mountedAt - b.mountedAt);
+        while (parked.length > MAX_PARKED) {
+            const victim = parked.shift();
+            if (victim !== undefined) {
+                this.releasePanel(victim);
+            }
+        }
+    }
+
+    /** 真正卸载一棵 React 树并清理节点 */
+    private releasePanel(panel: PanelInstance) {
+        panel.root.unmount();
+        panel.element.remove();
+        if (panel.host !== null) {
+            this.panels.delete(panel.host);
+            panel.host = null;
+        }
+        this.live.delete(panel);
     }
 
     /** 读取 i18n 文案，缺失时回退到中文默认值 */
