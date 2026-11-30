@@ -10,11 +10,13 @@ import "./index.scss";
 const TAB_TYPE = "dashboard";
 
 /**
- * 标签页 id 用固定值，不拼插件名。
- * 思源把 custom 标签页的 id 存进布局配置，若 id 随插件名变化，改名/重装后
- * 旧标签页会恢复失败。
+ * 这里传的 id 不是随便的标识，它就是「自定义模型类型」：
+ * - addTab 注册的键是 `plugin.name + type`
+ * - openTab 的 custom.id 会原样存成 customModelType
+ * - 恢复时靠 `type.startsWith(pluginName)` 判断归属
+ * 所以必须写成 name + type，写死成别的值会得到
+ * 「此页签的插件暂不可用或无法确定归属」。
  */
-const TAB_ID = "weread-dashboard";
 
 /** 关掉标签页后保留面板实例的时长：这段时间内重开是秒开 */
 const KEEP_ALIVE_MS = 10 * 60_000;
@@ -94,7 +96,7 @@ export default class WeReadPlugin extends Plugin {
             custom: {
                 icon: "iconWeread",
                 title: this.t("dashboardTitle", "微信读书看板"),
-                id: TAB_ID,
+                id: this.name + TAB_TYPE,
                 data: {},
             },
         });
