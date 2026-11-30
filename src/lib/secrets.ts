@@ -56,10 +56,35 @@ interface ConfigMirror {
     config?: {secrets?: {items?: SecretItem[]}}
 }
 
-/** 读当前全部密钥条目（内存镜像里是明文） */
-function currentItems(): SecretItem[] {
+/** 读内存镜像里的密钥条目（内核下发的那份） */
+function mirroredItems(): SecretItem[] {
     const items = (window as unknown as {siyuan?: ConfigMirror}).siyuan?.config?.secrets?.items;
     return Array.isArray(items) ? items : [];
+}
+
+/**
+ * 读当前全部密钥条目。
+ *
+ * 优先问内核实况（`/api/setting/getSection` 返回明文），而不是用页面里的镜像：
+ * 用户可能开着两个窗口、或者别的插件刚改过密钥库，用旧镜像整表提交会把别人
+ * 新写的记录冲掉。接口不可用时退回镜像。
+ */
+async function currentItems(): Promise<SecretItem[]> {
+    try {
+        const response = await fetchSyncPost("/api/setting/getSection", {namespace: "secrets"});
+        const items = (response as {data?: {conf?: {secrets?: {items?: SecretItem[]}}}})
+            ?.data?.conf?.secrets?.items;
+        if (Array.isArray(items)) {
+            return items.map((item) => ({
+                name: String(item.name ?? ""),
+                value: String(item.value ?? ""),
+                allowedHosts: item.allowedHosts ?? [],
+            })).filter((item) => item.name !== "");
+        }
+    } catch {
+        // 读不到就用镜像兜底
+    }
+    return mirroredItems();
 }
 
 function mirrorSecret(name: string, value: string): void {
@@ -85,7 +110,7 @@ function mirrorSecret(name: string, value: string): void {
  * @param patch 名字 → 值；值为空串表示删除
  */
 export async function writeSecrets(patch: Record<string, string>): Promise<void> {
-    const merged = currentItems().map((item) => ({
+    const merged = (await currentItems()).map((item) => ({
         name: item.name,
         value: item.value,
         // 官方 UI 保存时同样会带上 allowedHosts ?? []，漏掉它会把其他密钥的白名单清空
@@ -107,7 +132,7 @@ export async function writeSecrets(patch: Record<string, string>): Promise<void>
 
 /** 从密钥库彻底删掉若干条（官方 UI 的删除也是整表重写） */
 export async function deleteSecrets(names: readonly string[]): Promise<void> {
-    const kept = currentItems()
+    const kept = (await currentItems())
         .filter((item) => !names.includes(item.name))
         .map((item) => ({name: item.name, value: item.value, allowedHosts: item.allowedHosts ?? []}));
     await submit(kept);
