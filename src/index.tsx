@@ -9,6 +9,13 @@ import "./index.scss";
 
 const TAB_TYPE = "dashboard";
 
+/**
+ * 标签页 id 用固定值，不拼插件名。
+ * 思源把 custom 标签页的 id 存进布局配置，若 id 随插件名变化，改名/重装后
+ * 旧标签页会恢复失败。
+ */
+const TAB_ID = "weread-dashboard";
+
 /** 关掉标签页后保留面板实例的时长：这段时间内重开是秒开 */
 const KEEP_ALIVE_MS = 10 * 60_000;
 
@@ -87,7 +94,7 @@ export default class WeReadPlugin extends Plugin {
             custom: {
                 icon: "iconWeread",
                 title: this.t("dashboardTitle", "微信读书看板"),
-                id: this.name + TAB_TYPE,
+                id: TAB_ID,
                 data: {},
             },
         });

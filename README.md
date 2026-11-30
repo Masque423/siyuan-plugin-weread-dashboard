@@ -77,7 +77,7 @@ Key 存进思源自带的「设置 → 密钥和变量」（名称 `WEREAD_API_K
 
 - 所有请求都在你的机器上发起：思源内核 `forwardProxy` 代发到 `i.weread.qq.com`（或你配置的 AI 接口）
 - 两个 Key 都在思源的「密钥和变量」仓库里（内核加密落盘），插件自己的 settings 只存数据源、AI 地址与模型
-- 笔记缓存存在工作空间内（`data/storage/petal/siyuan-plugin-weread/journal-cache`），24 小时内只做增量同步；换 Key 会自动清空
+- 笔记缓存存在工作空间内（`data/storage/petal/siyuan-plugin-weread-dashboard/journal-cache`），24 小时内只做增量同步；换 Key 会自动清空
 - 插件不收集任何统计信息，不连接除上述接口外的任何地址
 
 ## 已知限制
@@ -100,7 +100,7 @@ pnpm run check:ui   # 打开本机思源前端，逐 Tab 截图并报告容器�
 把项目根目录软链接到工作空间的插件目录，改代码后重载插件即可：
 
 ```bash
-ln -s "$(pwd)" ~/SiYuan/data/plugins/siyuan-plugin-weread
+ln -s "$(pwd)" ~/SiYuan/data/plugins/siyuan-plugin-weread-dashboard
 ```
 
 `check:ui` 需要思源正在运行（默认 `http://127.0.0.1:6806`），以及本机装有 Chrome；它用 `playwright-core` 直接复用系统 Chrome，不额外下载浏览器。
