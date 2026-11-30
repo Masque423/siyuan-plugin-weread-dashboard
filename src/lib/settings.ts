@@ -13,7 +13,7 @@
  */
 
 import type {ShelfMode} from "../types.js";
-import {readSecret, SECRET_AI_KEY, SECRET_WEREAD_KEY, writeSecrets} from "./secrets.js";
+import {deleteSecrets, readSecret, SECRET_AI_KEY, SECRET_WEREAD_KEY, writeSecrets} from "./secrets.js";
 import {readStorage, writeStorage} from "./storage.js";
 
 const STORAGE_NAME = "settings";
@@ -147,16 +147,30 @@ export async function readConfig(): Promise<WereadConfig> {
  * 传 `apiKey` / `aiApiKey` 时写的是密钥库，其余字段写 settings。
  */
 export async function writeConfig(patch: Partial<WereadConfig>): Promise<WereadConfig> {
-    // 密钥库是整表替换，两个 Key 必须一次提交
+    // 密钥库是整表替换，两个 Key 必须一次提交；空串表示删除该条
     const secretPatch: Record<string, string> = {};
+    const toDelete: string[] = [];
     if (patch.apiKey !== undefined) {
-        secretPatch[SECRET_WEREAD_KEY] = patch.apiKey.trim();
+        const value = patch.apiKey.trim();
+        if (value === "") {
+            toDelete.push(SECRET_WEREAD_KEY);
+        } else {
+            secretPatch[SECRET_WEREAD_KEY] = value;
+        }
     }
     if (patch.aiApiKey !== undefined) {
-        secretPatch[SECRET_AI_KEY] = patch.aiApiKey.trim();
+        const value = patch.aiApiKey.trim();
+        if (value === "") {
+            toDelete.push(SECRET_AI_KEY);
+        } else {
+            secretPatch[SECRET_AI_KEY] = value;
+        }
     }
     if (Object.keys(secretPatch).length > 0) {
         await writeSecrets(secretPatch);
+    }
+    if (toDelete.length > 0) {
+        await deleteSecrets(toDelete);
     }
     const persistedPatch: PersistedConfig = {};
     if (patch.proxy !== undefined) {

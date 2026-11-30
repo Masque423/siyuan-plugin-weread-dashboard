@@ -44,9 +44,22 @@ export function readSecret(name: string): string {
     }
 }
 
+/** 已存的密钥条目（含白名单），整表提交时必须原样带回 */
+interface SecretItem {
+    name: string;
+    value: string;
+    allowedHosts?: string[] | null;
+}
+
 /** 内核下发的配置里那份镜像，写完之后同步过去，本会话内 getSecret 才能立刻读到 */
 interface ConfigMirror {
-    config?: {secrets?: {items?: Array<{name: string, value: string}>}}
+    config?: {secrets?: {items?: SecretItem[]}}
+}
+
+/** 读当前全部密钥条目（内存镜像里是明文） */
+function currentItems(): SecretItem[] {
+    const items = (window as unknown as {siyuan?: ConfigMirror}).siyuan?.config?.secrets?.items;
+    return Array.isArray(items) ? items : [];
 }
 
 function mirrorSecret(name: string, value: string): void {
@@ -72,27 +85,50 @@ function mirrorSecret(name: string, value: string): void {
  * @param patch 名字 → 值；值为空串表示删除
  */
 export async function writeSecrets(patch: Record<string, string>): Promise<void> {
-    const current = (window as unknown as {siyuan?: ConfigMirror}).siyuan?.config?.secrets?.items ?? [];
-    const merged = current.map((item) => ({name: item.name, value: item.value}));
+    const merged = currentItems().map((item) => ({
+        name: item.name,
+        value: item.value,
+        // 官方 UI 保存时同样会带上 allowedHosts ?? []，漏掉它会把其他密钥的白名单清空
+        allowedHosts: item.allowedHosts ?? [],
+    }));
     for (const [name, value] of Object.entries(patch)) {
         const found = merged.find((item) => item.name === name);
         if (found === undefined) {
-            merged.push({name, value});
+            merged.push({name, value, allowedHosts: []});
         } else {
             found.value = value;
         }
     }
+    await submit(merged);
+    for (const [name, value] of Object.entries(patch)) {
+        mirrorSecret(name, value);
+    }
+}
+
+/** 从密钥库彻底删掉若干条（官方 UI 的删除也是整表重写） */
+export async function deleteSecrets(names: readonly string[]): Promise<void> {
+    const kept = currentItems()
+        .filter((item) => !names.includes(item.name))
+        .map((item) => ({name: item.name, value: item.value, allowedHosts: item.allowedHosts ?? []}));
+    await submit(kept);
+    const items = (window as unknown as {siyuan?: ConfigMirror}).siyuan?.config?.secrets?.items;
+    if (Array.isArray(items)) {
+        const remaining = items.filter((item) => !names.includes(item.name));
+        items.length = 0;
+        items.push(...remaining);
+    }
+}
+
+/** 整表提交 */
+async function submit(items: SecretItem[]): Promise<void> {
     let response: {code: number, msg: string};
     try {
-        response = await fetchSyncPost("/api/setting/setSecrets", {items: merged});
+        response = await fetchSyncPost("/api/setting/setSecrets", {items});
     } catch (error) {
         throw new Error(`写入密钥库失败：${String(error)}`);
     }
     if (response.code !== 0) {
         throw new Error(`写入密钥库失败：${response.msg || "未知错误"}`);
-    }
-    for (const [name, value] of Object.entries(patch)) {
-        mirrorSecret(name, value);
     }
 }
 
