@@ -81,13 +81,13 @@ Key 存进思源自带的「设置 → 密钥和变量」（名称 `WEREAD_API_K
 - **书架**：微信读书真实书架，含文件夹与有声书
 - **笔记**：只列有笔记的书，适合只看在读过的
 
-切换后立即生效。
+切换后点设置面板右下角「确定」生效（与其他设置项一致）。
 
 ## 数据与隐私
 
 - 所有请求都在你的机器上发起：思源内核 `forwardProxy` 代发到 `i.weread.qq.com`（或你配置的 AI 接口）
-- 两个 Key 都在思源的「密钥和变量」仓库里（内核加密落盘），插件自己的 settings 只存数据源、AI 地址与模型
-- 笔记缓存存在工作空间内（`data/storage/petal/siyuan-plugin-weread-dashboard/journal-cache`），24 小时内只做增量同步；换 Key 会自动清空
+- 两个 Key 与 AI 接口地址/模型都在思源的「密钥和变量」仓库里（Key 由内核加密落盘），插件自己的 settings 只存书架数据源与代理
+- 笔记缓存存在工作空间内（`data/storage/petal/siyuan-plugin-weread-dashboard/journal-cache`），24 小时内只做增量同步；缓存按账号隔离，换 Key 后只会读到新账号的记录，旧账号的数据不会再显示
 - 插件不收集任何统计信息，不连接除上述接口外的任何地址
 
 ## 已知限制
@@ -121,7 +121,7 @@ ln -s "$(pwd)" ~/SiYuan/data/plugins/siyuan-plugin-weread-dashboard
 plugin.json            插件清单（name 必须与插件目录名一致）
 src/index.tsx          插件入口：addTab / addTopBar / 设置面板 / 面板保活
 src/settingsPanel.ts   思源原生设置面板
-src/client/            面板 UI（React，来自上游，仅 api.ts 改过）
+src/client/            面板 UI（React，来自上游；api.ts / shelf.tsx / aiPanel.tsx 有改动）
 src/lib/api.ts         业务层：上游 routes.ts 的函数化版本
 src/lib/gateway.ts     微信读书网关（走 forwardProxy）
 src/lib/ai/            AI 任务、提示词、OpenAI 兼容客户端
