@@ -59,6 +59,9 @@ export function fetchBookshelf(): Promise<BookshelfPayload> {
 
 const SETTINGS: WereadSettings = {shelfMode: "bookshelf" as ShelfMode};
 
+/** 与真实数据层同名同值：书架 Tab 订阅它重读数据源 */
+export const SHELF_MODE_CHANGED = "weread:shelf-mode-changed";
+
 export function fetchSettings(): Promise<WereadSettings> {
     return tick(0).then(() => SETTINGS);
 }

@@ -31,7 +31,7 @@ import type {
     ShelfMode,
 } from '../types.js'
 import { callAgent, validateKey, WereadError } from './gateway.js'
-import { maskKey, readConfig, saveApiKey as persistApiKey, shelfModeOf, writeConfig } from './settings.js'
+import { maskKey, onAccountChange, readConfig, saveApiKey as persistApiKey, shelfModeOf, writeConfig } from './settings.js'
 import { createCache } from './store/cache.js'
 import { createJournalCache, createJournalPluginStorage, journalAccount } from './store/journalCache.js'
 import { sha256Hex } from './util/sha256.js'
@@ -63,6 +63,26 @@ const cache = createCache()
 
 /** AI 模块需要复用同一份缓存（提示词素材与它拉的高亮/统计是同几个键） */
 export const sharedCache = cache
+
+/**
+ * 书架数据源变更事件。
+ *
+ * 书架 Tab 只在挂载时读一次数据源，而它一旦访问过就一直挂着（保活），
+ * 所以在设置里切换后必须通知它重读，否则「切换后立即生效」是假的。
+ */
+export const SHELF_MODE_EVENT = 'weread:shelf-mode-changed'
+
+/**
+ * 换 Key 之后：进程内缓存全是上一个账号的数据，必须整体作废。
+ *
+ * 这既是正确性问题（会把 A 的书架显示成 B 的），也是隐私问题（换账号后
+ * 旧账号的书名仍留在面板上）。事件沿用 `weread:credentials-changed`，
+ * 面板收到后会重置并重新拉一轮。
+ */
+onAccountChange(() => {
+    cache.clear()
+    window.dispatchEvent(new Event('weread:credentials-changed'))
+})
 
 /** 每批进度请求的并发上限（与上游一致） */
 const PROGRESS_CONCURRENCY = 4
@@ -186,6 +206,8 @@ export async function setShelfMode(mode: ShelfMode): Promise<{ shelfMode: ShelfM
     const next = await writeConfig({shelfMode: mode})
     cache.invalidate('weread:shelf')
     cache.invalidate('weread:bookshelf')
+    // 设置面板走的是这里（不是 client/api 的 saveSettings），事件必须在这一层派发
+    window.dispatchEvent(new Event(SHELF_MODE_EVENT))
     return {shelfMode: shelfModeOf(next.shelfMode)}
 }
 
@@ -259,14 +281,21 @@ export async function getJournalNoteLink(bookId: string, noteId: string): Promis
 
 /**
  * 批量取阅读进度。笔记本列表没有可靠进度，书架渲染后按可见卡片分批请求。
+ *
+ * 失败的书**不写缓存**：这里的缓存是 5 分钟，一旦把一次失败当成“进度 0”
+ * 存进去，用户刷新、重开面板看到的都还是 0，只能等它自然过期。所以让
+ * producer 抛出，`cache.get` 不会落盘，本次结果里也省略这个 bookId，
+ * 卡片保持原样（书架那边把进度当渐进增强）。
  */
 export async function getProgressBatch(bookIds: readonly string[]): Promise<Record<string, BookProgress>> {
     const out: Record<string, BookProgress> = {}
     await mapLimit(bookIds, PROGRESS_CONCURRENCY, async (bookId) => {
-        out[bookId] = await cache.get(`weread:progress:${bookId}`, 5 * 60_000, async () => {
-            const raw = await callAgent('/book/getprogress', {bookId}).catch(() => ({}))
-            return parseProgress(raw)
-        })
+        try {
+            out[bookId] = await cache.get(`weread:progress:${bookId}`, 5 * 60_000, async () =>
+                parseProgress(await callAgent('/book/getprogress', {bookId})))
+        } catch {
+            // 单本失败不影响整批；下次渲染会重新尝试
+        }
     })
     return out
 }

@@ -92,6 +92,14 @@ export function fetchSettings(_signal?: Signal): Promise<WereadSettings> {
   return call(() => backend.getSettings())
 }
 
+/**
+ * 书架数据源变更事件名。
+ *
+ * 书架 Tab 访问过就一直挂着（保活），只在挂载时读一次设置；设置里切换数据源后
+ * 靠这个事件让它重读，否则要等用户手动点刷新。
+ */
+export const SHELF_MODE_CHANGED = backend.SHELF_MODE_EVENT
+
 /** POST `/settings`; returns the settings the host stored. */
 export function saveSettings(patch: { shelfMode: ShelfMode }): Promise<WereadSettings> {
   return call(() => backend.setShelfMode(patch.shelfMode))

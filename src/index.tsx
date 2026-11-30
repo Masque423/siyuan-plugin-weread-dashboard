@@ -1,9 +1,11 @@
 import {Plugin, openTab} from "siyuan";
 import {createRoot, type Root} from "react-dom/client";
 import {WereadPanel} from "./client/entry.js";
+import {disposeAiStreams} from "./client/aiPanel.js";
 import {injectStyles} from "./client/styles.js";
 import {bindSecrets} from "./lib/secrets";
 import {bindStorage} from "./lib/storage";
+import {readConfig} from "./lib/settings";
 import {createSettingsPanel} from "./settingsPanel";
 import "./index.scss";
 
@@ -85,6 +87,8 @@ export default class WeReadPlugin extends Plugin {
 
     async onunload() {
         this.releasePanel();
+        // 面板状态在模块级，卸载时要一并撤掉，否则回放定时器还在跑
+        disposeAiStreams();
         // 插件被禁用/卸载时把自己注入的样式一起撤掉，避免残留污染
         document.querySelector('style[data-plugin="dsh-weread"]')?.remove();
     }
@@ -122,8 +126,13 @@ export default class WeReadPlugin extends Plugin {
             this.root = createRoot(this.mountElement);
             this.root.render(<WereadPanel />);
         } else if (this.detachedAt > 0 && Date.now() - this.detachedAt > FRESH_MS) {
-            // 离开太久，数据可能过期：让面板重新拉一轮（命中缓存的会立刻返回）
-            window.dispatchEvent(new Event("weread:credentials-changed"));
+            // 离开太久，数据可能过期：让面板重新拉一轮（命中缓存的会立刻返回）。
+            // 先过一遍 readConfig：面板关着的时候 Key 可能被改过，它会把
+            // 上一个账号的缓存作废并自己派发一次变更事件，这里再派发一次只是
+            // 为了强制重拉（reset 是幂等的）。
+            void readConfig().then(() => {
+                window.dispatchEvent(new Event("weread:credentials-changed"));
+            });
         }
         this.detachedAt = 0;
         host.appendChild(this.mountElement);

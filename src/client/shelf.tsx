@@ -6,7 +6,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ApiError, fetchProgressBatch, fetchShelf, fetchSettings } from './api.js'
+import { ApiError, fetchProgressBatch, fetchShelf, fetchSettings, SHELF_MODE_CHANGED } from './api.js'
 import { BookCard } from './bookCard.js'
 import { Bookshelf } from './bookshelf.js'
 import type { ShelfBook, ShelfMode } from '../types.js'
@@ -309,25 +309,31 @@ function NotebookShelf({ onOpenBook }: ShelfProps): ReactNode {
  * The shelf has two possible upstream sources, chosen in the settings panel:
  * the notebook list (note-oriented, the historical default) and the WeChat
  * Reading book shelf (`/shelf/sync`, which also carries folders and albums).
- * The choice is read once on mount, so switching it in settings takes effect on
- * the next panel refresh rather than mid-render.
+ * The choice is read on mount and again whenever the settings panel reports a
+ * change, so switching the source takes effect without a manual refresh.
  */
 export function Shelf({ onOpenBook }: ShelfProps): ReactNode {
   const [mode, setMode] = useState<ShelfMode | null>(null)
 
   useEffect(() => {
     let alive = true
-    fetchSettings()
-      .then((settings) => {
-        if (alive) setMode(settings.shelfMode)
-      })
-      // A failed settings read must not strand the panel: fall back to the same
-      // default the host uses, which is the book shelf.
-      .catch(() => {
-        if (alive) setMode('bookshelf')
-      })
+    const read = () => {
+      fetchSettings()
+        .then((settings) => {
+          if (alive) setMode(settings.shelfMode)
+        })
+        // A failed settings read must not strand the panel: fall back to the same
+        // default the host uses, but never downgrade a mode we already know.
+        .catch(() => {
+          if (alive) setMode((current) => current ?? 'bookshelf')
+        })
+    }
+    read()
+    // 保活的 Tab 收不到重新挂载，只能靠事件重读；切换数据源后立即生效
+    window.addEventListener(SHELF_MODE_CHANGED, read)
     return () => {
       alive = false
+      window.removeEventListener(SHELF_MODE_CHANGED, read)
     }
   }, [])
 

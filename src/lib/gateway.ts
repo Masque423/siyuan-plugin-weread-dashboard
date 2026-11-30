@@ -203,40 +203,6 @@ export async function validateKey(): Promise<KeyVerdict> {
 }
 
 /**
- * 直接打一次 forwardProxy，不经过微信读书。
- * 用于确认内核是否按传入的 timeout 执行（传 30s 时，8s 延迟的请求能正常返回）。
- */
-export async function probeForwardProxy(
-    url = "https://httpbin.org/delay/8",
-    timeoutMs = FORWARD_TIMEOUT_MS,
-): Promise<{status: number; elapsedMs?: number; bodyBytes: number}> {
-    const started = Date.now();
-    const response = await fetchSyncPost("/api/network/forwardProxy", {
-        url,
-        method: "GET",
-        timeout: timeoutMs,
-        contentType: "application/json",
-        headers: [{accept: "application/json, text/plain, */*"}],
-        payload: {},
-        payloadEncoding: "json",
-        responseEncoding: "text",
-    });
-    if (response.code !== 0) {
-        throw new WereadError(
-            isTimeoutMessage(response.msg || "") ? "siyuan/timeout" : "siyuan/forward",
-            response.msg || `HTTP 探测失败（${Date.now() - started}ms）`,
-            502,
-        );
-    }
-    const data = response.data as ForwardProxyData;
-    return {
-        status: data.status,
-        elapsedMs: data.elapsed,
-        bodyBytes: typeof data.body === "string" ? data.body.length : 0,
-    };
-}
-
-/**
  * 与上游 `callAgent` 同签名：返回解析后的 JSON 本体。
  *
  * 上游的解析/分页/笔记流都直接消费这个返回值，签名保持 `Promise<T>`

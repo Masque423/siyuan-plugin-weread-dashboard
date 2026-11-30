@@ -31,6 +31,20 @@ export async function readStorage<T>(name: string): Promise<T | null> {
     }
 }
 
+/**
+ * 严格读取：内核报错向上抛。
+ *
+ * `readStorage` 把“文件不存在”和“读取失败”都压成 null，对缓存来说这两种
+ * 情况必须分开——不存在可以记住，读失败记住就会把用户配置当成默认值。
+ */
+export async function readStorageStrict<T>(name: string): Promise<T | null> {
+    if (!adapter) {
+        throw new Error("插件存储尚未就绪");
+    }
+    const data = await adapter.loadData(name);
+    return (data === undefined || data === null ? null : data) as T | null;
+}
+
 /** 写入存储；存储未就绪时抛错，避免静默丢数据 */
 export async function writeStorage(name: string, content: unknown): Promise<void> {
     if (!adapter) {

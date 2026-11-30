@@ -3,7 +3,8 @@
  *
  * 取代上游 `client/settings.tsx`（那是给 dsh 侧栏用的 React 表单）。这里用
  * 思源自己的 `Setting` + `b3-*` 控件重做：API Key（保存并校验）、书架数据源、
- * AI 三项。字段仍写进 `lib/settings.ts`（saveData('settings')），字段名与上游一致。
+ * AI 三项。字段统一走 `lib/settings.ts` 的 `writeConfig`：两个 Key 进密钥库，
+ * AI 地址与模型进变量库，数据源进 `saveData('settings')`。
  *
  * @module dsh-weread/src/settingsPanel
  */
@@ -11,6 +12,7 @@
 import {Setting, showMessage} from "siyuan";
 import {getAuthStatus, getSettings, setApiKey, setShelfMode} from "./lib/api.js";
 import {readConfig, writeConfig} from "./lib/settings.js";
+import type {ShelfMode} from "./types.js";
 
 function el<K extends keyof HTMLElementTagNameMap>(
     tag: K,
@@ -52,6 +54,10 @@ export function createSettingsPanel(): Setting {
     let baseUrlInput: HTMLInputElement;
     let aiKeyInput: HTMLInputElement;
     let modelInput: HTMLInputElement;
+
+    /** 面板打开时的数据源；「确定」之前的选择只记在这里，不落盘 */
+    let savedShelfMode: ShelfMode = "bookshelf";
+    let pendingShelfMode: ShelfMode = "bookshelf";
 
     /** 拉一次当前状态，刷新输入框提示与状态行（不发请求以外的副作用） */
     const refreshKeyState = async () => {
@@ -104,25 +110,35 @@ export function createSettingsPanel(): Setting {
     const setting = new Setting({
         confirmCallback: () => {
             void (async () => {
+                const shelfChanged = pendingShelfMode !== savedShelfMode;
                 try {
                     // Key 输入框非空时顺手保存，避免用户填了却只点“确定”
                     if (keyInput.value.trim() !== "") {
                         await saveKey();
                     }
-                    const current = await readConfig();
                     await writeConfig({
                         aiBaseURL: baseUrlInput.value.trim(),
                         // 留空表示不改动已有的 AI Key（避免误清）
                         ...(aiKeyInput.value.trim() === "" ? {} : {aiApiKey: aiKeyInput.value.trim()}),
                         aiModel: modelInput.value.trim(),
                     });
+                    // 数据源与其它字段一起，点「确定」才生效；没改就不重复写
+                    if (shelfChanged) {
+                        const applied = await setShelfMode(pendingShelfMode);
+                        savedShelfMode = applied.shelfMode;
+                        pendingShelfMode = applied.shelfMode;
+                    }
                     if (aiKeyInput.value.trim() !== "") {
                         aiKeyInput.value = "";
                         aiKeyInput.placeholder = "已保存，留空则不修改";
                     }
-                    void current;
-                    showMessage("设置已保存");
+                    showMessage(shelfChanged ? "设置已保存，书架数据源已切换" : "设置已保存");
                 } catch (error) {
+                    // 没写成功就把下拉退回已保存值，别让界面显示成“已切换”
+                    pendingShelfMode = savedShelfMode;
+                    if (shelfSelect !== undefined) {
+                        shelfSelect.value = savedShelfMode;
+                    }
                     showMessage(`保存失败：${error instanceof Error ? error.message : String(error)}`);
                 }
             })();
@@ -156,7 +172,7 @@ export function createSettingsPanel(): Setting {
     // ── 2. 书架数据源 ───────────────────────────────────────────────────
     setting.addItem({
         title: "书架数据源",
-        description: "「书架」读微信读书真实书架（含文件夹与有声书）；「笔记」只读有笔记的书。切换后立即生效。",
+        description: "「书架」读微信读书真实书架（含文件夹与有声书）；「笔记」只读有笔记的书。选好后点「确定」生效。",
         createActionElement: () => {
             shelfSelect = el("select", "b3-select fn__size200");
             const bookshelf = el("option", "", "书架（含文件夹）");
@@ -165,17 +181,13 @@ export function createSettingsPanel(): Setting {
             notebooks.value = "notebooks";
             shelfSelect.append(bookshelf, notebooks);
             void getSettings().then((current) => {
+                savedShelfMode = current.shelfMode;
+                pendingShelfMode = current.shelfMode;
                 shelfSelect.value = current.shelfMode;
             });
+            // 只记选择：与 AI 三项一样，等「确定」再落盘，取消/关窗则维持原值
             shelfSelect.addEventListener("change", () => {
-                void (async () => {
-                    try {
-                        await setShelfMode(shelfSelect.value === "notebooks" ? "notebooks" : "bookshelf");
-                        showMessage("书架数据源已切换");
-                    } catch (error) {
-                        showMessage(`切换失败：${error instanceof Error ? error.message : String(error)}`);
-                    }
-                })();
+                pendingShelfMode = shelfSelect.value === "notebooks" ? "notebooks" : "bookshelf";
             });
             return shelfSelect;
         },

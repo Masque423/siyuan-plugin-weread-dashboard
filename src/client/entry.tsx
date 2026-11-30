@@ -7,12 +7,13 @@
  * @module dsh-weread/client/entry
  */
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { BookDetailView } from './bookDetail.js'
 import { BookWall } from './bookwall.js'
 import { Shelf } from './shelf.js'
 import { Stats } from './stats.js'
 import { Today, Retrospect, JournalProvider } from './journal.js'
+import { readConfig } from '../lib/settings.js'
 
 /** The panel's top-level tabs. Settings lives in dsh's global Settings, not here. */
 type PanelTab = 'today' | 'shelf' | 'retrospect' | 'wall' | 'stats'
@@ -46,15 +47,35 @@ export function WereadPanel(): ReactNode {
   const [bookId, setBookId] = useState<string | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [credentialRevision, setCredentialRevision] = useState(0)
+  /** reset 已经跑过几轮；刷新流程用它判断“账号刚被换掉” */
+  const revisionRef = useRef(0)
   useEffect(() => {
-    const reset = () => { setRefreshKey(0); setBookId(null); setCredentialRevision((value) => value + 1) }
+    const reset = () => {
+      revisionRef.current += 1
+      setRefreshKey(0)
+      setBookId(null)
+      setCredentialRevision((value) => value + 1)
+    }
     window.addEventListener('weread:credentials-changed', reset)
     return () => window.removeEventListener('weread:credentials-changed', reset)
   }, [])
 
+  /**
+   * 手动刷新。
+   *
+   * 先让 `readConfig()` 比一次 Key 指纹：换 Key 也可能发生在插件之外
+   * （「设置 → 密钥和变量」），思源不会通知插件。变了就派发事件、作废全部缓存，
+   * 上面那个 reset 已经把面板清空重拉，这里不用再刷第二次。
+   * 只在用户点刷新/换 Key 时检查——不做轮询，换 Key 本身不会立刻清空界面。
+   */
   const refresh = useCallback(() => {
-    setBookId(null)
-    setRefreshKey((n) => n + 1)
+    void (async () => {
+      const before = revisionRef.current
+      await readConfig()
+      if (revisionRef.current !== before) return
+      setBookId(null)
+      setRefreshKey((n) => n + 1)
+    })()
   }, [])
 
   const switchTab = useCallback((next: PanelTab) => {
