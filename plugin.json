@@ -1,7 +1,7 @@
 {
   "name": "siyuan-plugin-weread-dashboard",
   "author": "Masque",
-  "url": "",
+  "url": "https://github.com/Masque423/siyuan-plugin-weread-dashboard",
   "version": "0.1.0",
   "minAppVersion": "3.8.5",
   "backends": [
