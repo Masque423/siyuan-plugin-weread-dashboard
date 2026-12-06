@@ -26,9 +26,18 @@ const FRESH_MS = 5 * 60_000;
 /** 关掉的标签页最多留几个实例（再开新的按最旧释放），分屏反复开关也不会越攒越多 */
 const MAX_PARKED = 3;
 
+/**
+ * 顶栏 / 标签页用的图标。
+ *
+ * 顶栏按 16px 渲染，实心色块在这里会压过思源内置的那圈细线图标，所以做成
+ * 线条的「摊开的书」：两页 + 中缝，线宽换算到 16px 约 1.2px，与内置图标同重。
+ * 颜色不写死，交给 currentColor，亮暗主题自动跟随。
+ */
 const ICON_SYMBOLS = `<symbol id="iconWeread" viewBox="0 0 32 32">
-<path d="M16 22.6c-2.2-1.4-5-2.1-8.2-2.1-.8 0-1.3-.5-1.3-1.3V8.1c0-.8.5-1.3 1.3-1.3 2.9 0 5.6.7 7.6 2 1.4-.9 3-1.5 4.6-1.8v2.1c-1.3.3-2.5.8-3.6 1.5v9.6c1-.5 2-1 3.1-1.3V22.6zm3.4 0v-3.1c2.4.2 4.6.8 6.3 1.8-2 1.5-3.3 3.5-3.9 5.9-1.9-.9-3.1-2.5-3.1-4.6h.7z"/>
-<path d="M25.1 9.2c-1.6 0-2.9 1.3-2.9 2.9 0 1.6 1.3 2.9 2.9 2.9s2.9-1.3 2.9-2.9c0-1.6-1.3-2.9-2.9-2.9zm0 1.6c.7 0 1.3.6 1.3 1.3s-.6 1.3-1.3 1.3-1.3-.6-1.3-1.3.6-1.3 1.3-1.3z"/>
+<g fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" transform="translate(2.2,2.1) scale(1.15)">
+<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
+<path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+</g>
 </symbol>`;
 
 /**
@@ -63,6 +72,10 @@ export default class WeReadPlugin extends Plugin {
         bindStorage(this);
         // getSecret 读内核下发的「密钥和变量」仓库，注入给 lib/secrets
         bindSecrets(this);
+        // addIcons 只往已有的 <defs> 里追加，重载插件后同名 id 的 symbol 会出现两份，
+        // <use href="#iconWeread"> 解析到排在前面的旧那份，图标就"改了但没变"。
+        // 先把上次注入的容器整个摘掉，保证文档里只有一份。
+        document.querySelector(`svg[data-name="${this.name}"]`)?.remove();
         this.addIcons(ICON_SYMBOLS);
         // 面板样式原样取自上游 styles.css（全部限定在 .weread-* 作用域内），
         // 以 <style> 注入而不是塞进 index.css，这样上游样式文件可以零改动。
