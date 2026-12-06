@@ -17,7 +17,8 @@
  *
  * 正因为「整表替换」，这里的失败模式是灾难性的：只要现读拿到的是一份不完整或错误的
  * 清单，提交就等于把别人的密钥全删了，而且不可恢复。所以写入链路上有三道闸：
- * 1. 只信内核读出来的清单；退回页面镜像时，镜像为空就直接放弃写入（见 {@link currentItems}）。
+ * 1. 只信内核读出来的清单；退回页面镜像时，镜像必须确实存在——表都没下发就放弃写入，
+ *    但「下发了空表」是可信的「本来就一条都没有」（见 {@link currentItems}）。
  * 2. 内核返回空表、而镜像里明明有条目 → 判定为降权/脱敏读取，放弃写入。
  * 3. 提交前比对前后两份清单，除本次显式删除的条目外不允许少任何一条（{@link assertNothingLost}）。
  *
@@ -124,6 +125,24 @@ function mirroredVariables(): VariableItem[] {
 }
 
 /**
+ * 镜像里这张表是否**存在**。
+ *
+ * 必须和「存在但为空」区分开：内核下发了 `{items: []}` 说明密钥库里本来就没有条目，
+ * 可以安全地整表写入；而 `config.secrets` 整个缺失说明这次读取不可信，必须中止。
+ * 两者都表现为 `mirroredItems()` 返回空数组，只看长度会把它们混为一谈。
+ */
+function mirroredSecretsPresent(): boolean {
+    const secrets = (window as unknown as {siyuan?: ConfigMirror}).siyuan?.config?.secrets;
+    return secrets !== undefined && Array.isArray(secrets.items);
+}
+
+/** 变量表的镜像是否存在（语义同 {@link mirroredSecretsPresent}） */
+function mirroredVariablesPresent(): boolean {
+    const variables = (window as unknown as {siyuan?: ConfigMirror}).siyuan?.config?.variables;
+    return variables !== undefined && Array.isArray(variables.items);
+}
+
+/**
  * 整表替换前的最后一道闸。
  *
  * 提交的表里若少了「既不是本次新增、也不是本次显式删除」的条目，说明合并逻辑退化了，
@@ -179,10 +198,15 @@ async function currentItems(): Promise<SecretItem[]> {
         // 接口本身不可用（网络/内核拒绝）：往下走镜像兜底
     }
     const mirrored = mirroredItems();
-    if (mirrored.length === 0) {
-        throw new StoreUnavailableError("密钥");
+    if (mirrored.length > 0) {
+        return mirrored;
     }
-    return mirrored;
+    // 镜像存在且确实是空表：用户从来没存过密钥（新装、或内核没有 getSection 的版本），
+    // 这时允许整表写入，否则第一次保存 Key 会永远卡在「读取不到清单」。
+    if (mirroredSecretsPresent()) {
+        return [];
+    }
+    throw new StoreUnavailableError("密钥");
 }
 
 /**
@@ -288,10 +312,13 @@ async function currentVariables(): Promise<VariableItem[]> {
         // 接口本身不可用：往下走镜像兜底
     }
     const mirrored = mirroredVariables();
-    if (mirrored.length === 0) {
-        throw new StoreUnavailableError("变量");
+    if (mirrored.length > 0) {
+        return mirrored;
     }
-    return mirrored;
+    if (mirroredVariablesPresent()) {
+        return [];
+    }
+    throw new StoreUnavailableError("变量");
 }
 
 /** 提交成功后把整份变量表同步进页面镜像（`getVariable` 读的就是它） */

@@ -65,6 +65,17 @@ const cache = createCache()
 export const sharedCache = cache
 
 /**
+ * 清空进程内缓存。
+ *
+ * 各 Tab 的缓存都有 TTL（书架 5min / 统计 10min / 热力图 30min / 书详情 1h /
+ * 热门划线 24h）。面板的「刷新」只是重挂载组件，组件重挂载后照样命中缓存，
+ * 所以不清这一层的话，用户在 TTL 内点刷新看到的是同一份数据。
+ */
+export function invalidateAll(): void {
+    cache.invalidatePrefix('weread:')
+}
+
+/**
  * 书架数据源变更事件。
  *
  * 书架 Tab 只在挂载时读一次数据源，而它一旦访问过就一直挂着（保活），

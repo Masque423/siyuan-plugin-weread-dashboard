@@ -14,6 +14,7 @@ import { Shelf } from './shelf.js'
 import { Stats } from './stats.js'
 import { Today, Retrospect, JournalProvider } from './journal.js'
 import { readConfig } from '../lib/settings.js'
+import { invalidateAll } from '../lib/api.js'
 
 /** The panel's top-level tabs. Settings lives in dsh's global Settings, not here. */
 type PanelTab = 'today' | 'shelf' | 'retrospect' | 'wall' | 'stats'
@@ -52,7 +53,11 @@ export function WereadPanel(): ReactNode {
   useEffect(() => {
     const reset = () => {
       revisionRef.current += 1
-      setRefreshKey(0)
+      // 换账号/久别重开：进程内缓存整份作废，否则重挂载后仍命中旧账号的数据
+      invalidateAll()
+      // 必须递增而不是归零：refreshKey 初值就是 0，归零时下面的 key 没有变化，
+      // 保活的 Shelf / Stats / BookWall 不会重挂载，换 Key 后照样显示上一个账号的书
+      setRefreshKey((value) => value + 1)
       setBookId(null)
       setCredentialRevision((value) => value + 1)
     }
@@ -67,12 +72,15 @@ export function WereadPanel(): ReactNode {
    * （「设置 → 密钥和变量」），思源不会通知插件。变了就派发事件、作废全部缓存，
    * 上面那个 reset 已经把面板清空重拉，这里不用再刷第二次。
    * 只在用户点刷新/换 Key 时检查——不做轮询，换 Key 本身不会立刻清空界面。
+   *
+   * 没变也要作废缓存：组件重挂载本身不绕过 TTL，不清就只有笔记会重拉。
    */
   const refresh = useCallback(() => {
     void (async () => {
       const before = revisionRef.current
       await readConfig()
       if (revisionRef.current !== before) return
+      invalidateAll()
       setBookId(null)
       setRefreshKey((n) => n + 1)
     })()

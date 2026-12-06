@@ -24,7 +24,7 @@ import {
     writeSecrets,
     writeVariables,
 } from "./secrets.js";
-import {readStorage, readStorageStrict, writeStorage} from "./storage.js";
+import {readStorageStrict, writeStorage} from "./storage.js";
 import {sha256Hex} from "./util/sha256.js";
 
 const STORAGE_NAME = "settings";
@@ -285,14 +285,27 @@ export async function writeConfig(patch: Partial<WereadConfig>): Promise<WereadC
         await deleteSecrets(toDelete);
     }
     // AI 地址与模型写变量库（与密钥同在「设置 → 密钥和变量」，空串表示删除）
+    //
+    // 空串只在变量确实有值时才提交成删除：设置面板每次「确定」都会带上这两项，
+    // 若用户本来就没配 AI，提交一个「删除一条不存在的变量」会白读一遍变量库，
+    // 而变量库读不到时（getSection 不可用且镜像为空）整次保存都会被拒——
+    // 用户只是想换个书架数据源，不该因此失败。
     const variablePatch: Record<string, string | null> = {};
     if (patch.aiBaseURL !== undefined) {
         const value = patch.aiBaseURL.trim();
-        variablePatch[VARIABLE_AI_BASE_URL] = value === "" ? null : value;
+        if (value !== "") {
+            variablePatch[VARIABLE_AI_BASE_URL] = value;
+        } else if (readVariable(VARIABLE_AI_BASE_URL) !== "") {
+            variablePatch[VARIABLE_AI_BASE_URL] = null;
+        }
     }
     if (patch.aiModel !== undefined) {
         const value = patch.aiModel.trim();
-        variablePatch[VARIABLE_AI_MODEL] = value === "" ? null : value;
+        if (value !== "") {
+            variablePatch[VARIABLE_AI_MODEL] = value;
+        } else if (readVariable(VARIABLE_AI_MODEL) !== "") {
+            variablePatch[VARIABLE_AI_MODEL] = null;
+        }
     }
     if (Object.keys(variablePatch).length > 0) {
         await writeVariables(variablePatch);
@@ -305,12 +318,22 @@ export async function writeConfig(patch: Partial<WereadConfig>): Promise<WereadC
     if (patch.shelfMode !== undefined) {
         persistedPatch.shelfMode = patch.shelfMode;
     }
-    const merged = normalize({...normalize(await readStorage<PersistedConfig>(STORAGE_NAME)), ...persistedPatch});
-    delete merged.apiKey;
-    delete merged.aiApiKey;
-    delete merged.aiBaseURL;
-    delete merged.aiModel;
-    await writeStorage(STORAGE_NAME, merged);
+    // 只有真要改落盘字段时才碰 settings。读失败时宁可这次保存失败，也不拿
+    // 「空配置 + 本次补丁」去覆盖——那会把用户已有的数据源/代理写丢。
+    if (Object.keys(persistedPatch).length > 0) {
+        let current: PersistedConfig;
+        try {
+            current = normalize(await readStorageStrict<PersistedConfig>(STORAGE_NAME));
+        } catch (error) {
+            throw new Error(`读取插件配置失败，为避免覆盖已有设置，本次保存已取消：${String(error)}`);
+        }
+        const merged = normalize({...current, ...persistedPatch});
+        delete merged.apiKey;
+        delete merged.aiApiKey;
+        delete merged.aiBaseURL;
+        delete merged.aiModel;
+        await writeStorage(STORAGE_NAME, merged);
+    }
     // 落盘配置变了：内存副本必须作废，否则后面的 readConfig 还读旧值
     invalidateConfigCache();
     return readConfig();

@@ -10,7 +10,7 @@
  * @module dsh-weread/src/lib/store/journalCache
  */
 import type { JournalCacheState, JournalNote, JournalPage } from '../../types.js'
-import { readStorage, writeStorage } from '../storage.js'
+import { readStorageStrict, writeStorage } from '../storage.js'
 import { sha256Hex } from '../util/sha256.js'
 
 export const JOURNAL_TTL = 24 * 60 * 60_000
@@ -133,8 +133,16 @@ function sanitizeRecord(raw: unknown): JournalCacheRecord | undefined {
  * 单账号是常态，多账号时也只是多一个键，不会互相覆盖。
  */
 export function createJournalPluginStorage(storageName = 'journal-cache'): JournalCacheStorage {
+  /**
+   * 只用严格读取。
+   *
+   * `readStorage` 把「文件不存在」和「这次读取失败」都压成 null。对缓存来说这两者
+   * 后果完全不同：把读失败当成「没有缓存」，就会从零全量重扫（几百本 × 两个接口），
+   * 而且扫完写回去时拿的是同一个空桶，别的账号的记录会被一起冲掉。所以让异常抛出去，
+   * `entryFor` 会丢掉这个失败的 pending，下一次调用重新读。
+   */
   const readBucket = async (): Promise<JournalCacheBucket> => {
-    const raw = await readStorage<JournalCacheBucket>(storageName)
+    const raw = await readStorageStrict<JournalCacheBucket>(storageName)
     if (raw === null || typeof raw !== 'object' || raw.version !== 2
       || raw.accounts === null || typeof raw.accounts !== 'object' || Array.isArray(raw.accounts)) {
       return { version: 2, accounts: {} }

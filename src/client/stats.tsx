@@ -9,7 +9,7 @@
  * @module dsh-weread/client/stats
  */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiError, fetchHeatmap, fetchStats } from './api.js'
 import { AiPanel } from './aiPanel.js'
 import {
@@ -302,24 +302,37 @@ export function Stats(): ReactNode {
   const [days, setDays] = useState<Record<string, number> | null>(null)
   const [heatYear, setHeatYear] = useState<number>(new Date().getFullYear())
 
+  // 切换周期/年份很快时会有多个请求同时在飞，晚发出的可能先回来。只认最后一次，
+  // 否则会把「本月」的数据贴在「累计」的标题下。
+  const statsSeq = useRef(0)
+  const heatSeq = useRef(0)
+
   const loadStats = useCallback(async (target: ReadingStatsMode) => {
+    const seq = (statsSeq.current += 1)
     setLoading(true)
     setError(null)
     try {
-      setStats(await fetchStats(target))
+      const value = await fetchStats(target)
+      if (seq !== statsSeq.current) return
+      setStats(value)
     } catch (caught) {
+      if (seq !== statsSeq.current) return
       setError(caught instanceof ApiError ? caught.message : String(caught))
       setStats(null)
     } finally {
-      setLoading(false)
+      if (seq === statsSeq.current) setLoading(false)
     }
   }, [])
 
   const loadHeat = useCallback(async (year: number) => {
+    const seq = (heatSeq.current += 1)
     setDays(null)
     try {
-      setDays(await fetchHeatmap(year))
+      const value = await fetchHeatmap(year)
+      if (seq !== heatSeq.current) return
+      setDays(value)
     } catch {
+      if (seq !== heatSeq.current) return
       setDays({})
     }
   }, [])
