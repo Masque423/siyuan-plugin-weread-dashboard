@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 校验 tag 与 plugin.json 版本一致
+        id: ver
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          MANIFEST_VERSION="$(node -p "require('./plugin.json').version")"
+          echo "tag=$TAG  plugin.json=$MANIFEST_VERSION"
+          if [ "$VERSION" != "$MANIFEST_VERSION" ]; then
+            echo "::error::tag $TAG 与 plugin.json 的 version $MANIFEST_VERSION 不一致；先改 plugin.json 再打 tag"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+          run_install: false
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建
+        run: pnpm build
+
+      - name: 校验 package.zip
+        run: |
+          set -euo pipefail
+          test -f package.zip || { echo "::error::package.zip 未生成"; exit 1; }
+          unzip -l package.zip
+          LIST="$(unzip -Z1 package.zip)"
+          for f in plugin.json index.js index.css icon.png; do
+            echo "$LIST" | grep -qx "$f" || { echo "::error::package.zip 根目录缺少 $f"; exit 1; }
+          done
+          if echo "$LIST" | grep -q "^dist/"; then
+            echo "::error::package.zip 内多了一层 dist/"
+            exit 1
+          fi
+          ZIP_VERSION="$(unzip -p package.zip plugin.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          test "$ZIP_VERSION" = "${GITHUB_REF_NAME#v}" || { echo "::error::zip 内版本 $ZIP_VERSION 与 tag 不一致"; exit 1; }
+
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: package.zip
+          fail_on_unmatched_files: true
+          body: |
+            ## 微信读书看板 v${{ steps.ver.outputs.version }}
+
+            安装方式二选一：
+
+            1. 思源集市 → 插件 → 搜索「微信读书看板」在线安装 / 更新
+            2. 下载下方 `package.zip`，解压到 `工作空间/data/plugins/siyuan-plugin-weread-dashboard/`，重启思源
+
+            升级前建议先停用插件，替换文件后再启用。
