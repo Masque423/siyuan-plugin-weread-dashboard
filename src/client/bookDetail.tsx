@@ -13,6 +13,7 @@ import {
   fetchPopular,
   fetchPublicReviews,
   fetchReviews,
+  invalidateBook,
 } from './api.js'
 import { bookReadingUrl } from '../readingLinks.js'
 import { AiPanel } from './aiPanel.js'
@@ -223,7 +224,12 @@ export function BookDetailView({ bookId, onBack }: BookDetailViewProps): ReactNo
   const [publicReviews, setPublicReviews] = useState<Resource<PublicReview[]>>(loadingResource)
   const [reloadToken, setReloadToken] = useState(0)
 
-  const reload = useCallback(() => setReloadToken((n) => n + 1), [])
+  const reload = useCallback(() => {
+    // 只递增 reloadToken 的话，五个 fetch 全命中 TTL（划线 10min / 热门 24h /
+    // 书籍 1h），按钮在 TTL 内就是摆设。先作废这本书的键再重跑。
+    invalidateBook(bookId)
+    setReloadToken((n) => n + 1)
+  }, [bookId])
 
   useEffect(() => {
     const controller = new AbortController()

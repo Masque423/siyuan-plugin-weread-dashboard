@@ -58,7 +58,7 @@ import {
     parseShelfSync,
 } from './weread/parse.js'
 
-/** 插件进程内的 LRU + TTL 缓存（原 store/cache.ts，未改动） */
+/** 插件进程内的 LRU + TTL 缓存（原 store/cache.ts，额外加了按条件作废） */
 const cache = createCache()
 
 /** AI 模块需要复用同一份缓存（提示词素材与它拉的高亮/统计是同几个键） */
@@ -73,6 +73,49 @@ export const sharedCache = cache
  */
 export function invalidateAll(): void {
     cache.invalidatePrefix('weread:')
+}
+
+/**
+ * 只作废统计类缓存（阅读时长 10min / 热力图 30min）。
+ *
+ * 「刷新今日」只需要重拉今天的时长，不该把书架、书墙、书籍详情一起清掉。
+ */
+export function invalidateStats(): void {
+    cache.invalidatePrefix('weread:stats:')
+    cache.invalidatePrefix('weread:heatmap:')
+}
+
+/** 只作废两个书架列表缓存（书架模式 / 笔记模式各一个）。 */
+export function invalidateBookshelf(): void {
+    cache.invalidate('weread:shelf')
+    cache.invalidate('weread:bookshelf')
+}
+
+/**
+ * 作废某一本书的全部缓存：元信息 / 章节 / 划线 / 笔记 / 热门划线 / 公开书评 /
+ * 进度，以及 AI 提示词素材和笔记原文链接（这两类键里带账号或版本号，只能按后缀匹配）。
+ *
+ * 书籍详情的「重新加载」必须走这里：只重跑 effect 的话，五个 fetch 全命中 TTL，
+ * 按钮在 TTL 内等于摆设。
+ */
+export function invalidateBook(bookId: string): void {
+    if (bookId === '') {
+        return
+    }
+    for (const key of [
+        `weread:book:${bookId}`,
+        `weread:chapters:${bookId}`,
+        `weread:highlights:${bookId}`,
+        `weread:reviews:dto:all:${bookId}`,
+        `weread:popular:${bookId}`,
+        `weread:public:${bookId}`,
+        `weread:progress:${bookId}`,
+    ]) {
+        cache.invalidate(key)
+    }
+    const suffix = `:${bookId}`
+    cache.invalidateWhere((key) =>
+        (key.startsWith('weread:ai:') || key.startsWith('weread:journal:links:')) && key.endsWith(suffix))
 }
 
 /**
@@ -377,14 +420,29 @@ export async function getStats(modeRaw: string, baseTime?: number): Promise<Read
 }
 
 /**
+ * 热力图结果。
+ *
+ * `failedMonths` 是拉取失败的月份（`YYYY-MM`）。整年全失败时本函数直接抛错，
+ * 不会返回一份空表——否则 UI 会把「网络抖动」显示成「全年 0 阅读」，用户无从分辨。
+ */
+export interface HeatmapResult {
+    /** `YYYY-MM-DD` → 阅读秒数，只含成功取回的月份 */
+    readonly days: Record<string, number>
+    /** 拉取失败的月份，按时间升序 */
+    readonly failedMonths: readonly string[]
+    /** 本次请求的月份总数 */
+    readonly months: number
+}
+
+/**
  * 阅读热力图：`/readdata/detail?mode=monthly&baseTime=…` 只返回一个月，
  * 所以按年逐月回走并合并成 `YYYY-MM-DD → 秒`。传 year 取该自然年 12 个月，
  * 否则取最近 months 个月。
  */
-export async function getHeatmap(year?: number, monthsRaw = 12): Promise<Record<string, number>> {
+export async function getHeatmap(year?: number, monthsRaw = 12): Promise<HeatmapResult> {
     const months = Number.isFinite(monthsRaw) ? Math.min(24, Math.max(1, monthsRaw)) : 12
     const cacheKey = year !== undefined ? `weread:heatmap:y${year}` : `weread:heatmap:m${months}`
-    return cache.get(cacheKey, 30 * 60_000, async () => {
+    const value = await cache.get(cacheKey, 30 * 60_000, async (): Promise<HeatmapResult> => {
         let targets: Date[]
         if (year !== undefined && Number.isFinite(year)) {
             targets = Array.from({length: 12}, (_, m) => new Date(year, m, 1))
@@ -394,9 +452,17 @@ export async function getHeatmap(year?: number, monthsRaw = 12): Promise<Record<
             targets = Array.from({length: months}, (_, i) => new Date(anchor.getFullYear(), anchor.getMonth() - i, 1))
         }
         const days: Record<string, number> = {}
+        const failed: string[] = []
         await mapLimit(targets, 3, async (monthStart) => {
             const baseTime = Math.floor(monthStart.getTime() / 1000)
-            const raw = await callAgent('/readdata/detail', {mode: 'monthly', baseTime}).catch(() => ({}))
+            let raw: unknown = {}
+            try {
+                raw = await callAgent('/readdata/detail', {mode: 'monthly', baseTime})
+            } catch {
+                // 单月失败不拖垮整年，但必须记账：静默吞掉会让 UI 得出「0 天」的结论
+                failed.push(`${monthStart.getFullYear()}-${String(monthStart.getMonth() + 1).padStart(2, '0')}`)
+                return
+            }
             const readTimes = ((raw as Record<string, unknown>).readTimes ?? {}) as Record<string, unknown>
             for (const [ts, sec] of Object.entries(readTimes)) {
                 const seconds = Number(sec)
@@ -415,6 +481,14 @@ export async function getHeatmap(year?: number, monthsRaw = 12): Promise<Record<
                 days[key] = (days[key] ?? 0) + seconds
             }
         })
-        return days
+        if (failed.length >= targets.length) {
+            throw new WereadError('weread/heatmap-failed', '热力图数据获取失败（网络或接口异常），请稍后重试', 502)
+        }
+        return {days, failedMonths: failed.sort(), months: targets.length}
     })
+    // 残缺结果不留在缓存里，否则用户点重试也要等 30 分钟 TTL
+    if (value.failedMonths.length > 0) {
+        cache.invalidate(cacheKey)
+    }
+    return value
 }

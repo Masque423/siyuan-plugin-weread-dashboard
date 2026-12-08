@@ -141,6 +141,10 @@ function StatsBody({
   stats,
   days,
   heatYear,
+  heatError,
+  heatFailed,
+  heatMonths,
+  onRetryHeat,
   onPrevYear,
   onNextYear,
   canNext,
@@ -148,12 +152,21 @@ function StatsBody({
   stats: ReadingStats
   days: Readonly<Record<string, number>> | null
   heatYear: number
+  /** 整年都拉不到时的错误文案；null 表示没有整体失败 */
+  heatError: string | null
+  /** 拉取失败的月份（`YYYY-MM`），非空说明当前热力图不完整 */
+  heatFailed: readonly string[]
+  /** 本次请求覆盖的月份总数 */
+  heatMonths: number
+  onRetryHeat: () => void
   onPrevYear: () => void
   onNextYear: () => void
   canNext: boolean
 }): ReactNode {
   const donut = categoryDonut(stats)
   const donutTotal = categoryTotal(stats)
+  // 只有数据完整时才能下「活跃 N 天 · 最长连续 N 天」的结论；残缺时给出去掉结论的提示
+  const partial = heatFailed.length > 0
   const summary = days !== null ? heatSummary(days) : null
   const registeredYear = stats.registTime > 0 ? new Date(stats.registTime * 1000).getFullYear() : 0
 
@@ -186,7 +199,9 @@ function StatsBody({
           <div className="weread-heat-head">
             {summary !== null ? (
               <span className="weread-heat-summary">
-                活跃 {summary.activeDays} 天 · 最长连续 {summary.streak} 天
+                {partial
+                  ? `已加载 ${heatMonths - heatFailed.length} / ${heatMonths} 个月`
+                  : `活跃 ${summary.activeDays} 天 · 最长连续 ${summary.streak} 天`}
               </span>
             ) : null}
             <div className="weread-heat-yearnav" role="group" aria-label="切换年份">
@@ -208,13 +223,30 @@ function StatsBody({
         }
         wide
       >
-        {days === null ? (
+        {heatError !== null ? (
+          <div className="weread-state weread-state-inline" role="alert">
+            <p>{heatError}</p>
+            <button type="button" className="weread-journal-button" onClick={onRetryHeat}>
+              重试
+            </button>
+          </div>
+        ) : days === null ? (
           <div className="weread-state weread-state-inline">
             <span className="weread-spinner" aria-hidden="true" />
             <p>加载热力图…</p>
           </div>
         ) : (
-          <Heatmap days={days} year={heatYear} />
+          <>
+            <Heatmap days={days} year={heatYear} />
+            {partial ? (
+              <p className="weread-journal-warning" role="alert">
+                {heatFailed.length} 个月的数据获取失败（{heatFailed.join('、')}），当前热力图不完整，上面的统计只覆盖已加载的月份。
+                <button type="button" className="weread-journal-button" onClick={onRetryHeat}>
+                  重试
+                </button>
+              </p>
+            ) : null}
+          </>
         )}
       </Card>
 
@@ -300,6 +332,10 @@ export function Stats(): ReactNode {
   const [error, setError] = useState<string | null>(null)
 
   const [days, setDays] = useState<Record<string, number> | null>(null)
+  const [heatFailed, setHeatFailed] = useState<readonly string[]>([])
+  const [heatMonths, setHeatMonths] = useState(12)
+  const [heatError, setHeatError] = useState<string | null>(null)
+  const [heatAttempt, setHeatAttempt] = useState(0)
   const [heatYear, setHeatYear] = useState<number>(new Date().getFullYear())
 
   // 切换周期/年份很快时会有多个请求同时在飞，晚发出的可能先回来。只认最后一次，
@@ -327,13 +363,18 @@ export function Stats(): ReactNode {
   const loadHeat = useCallback(async (year: number) => {
     const seq = (heatSeq.current += 1)
     setDays(null)
+    setHeatFailed([])
+    setHeatError(null)
     try {
       const value = await fetchHeatmap(year)
       if (seq !== heatSeq.current) return
-      setDays(value)
-    } catch {
+      setDays(value.days)
+      setHeatFailed(value.failedMonths)
+      setHeatMonths(value.months)
+    } catch (caught) {
       if (seq !== heatSeq.current) return
-      setDays({})
+      // 整年都拉不到：保持 days 为 null 并给出错误，绝不退化成「全年 0 阅读」
+      setHeatError(caught instanceof ApiError ? caught.message : String(caught))
     }
   }, [])
 
@@ -343,7 +384,7 @@ export function Stats(): ReactNode {
 
   useEffect(() => {
     void loadHeat(heatYear)
-  }, [heatYear, loadHeat])
+  }, [heatYear, loadHeat, heatAttempt])
 
   const modeChips = useMemo(
     () => (
@@ -380,6 +421,10 @@ export function Stats(): ReactNode {
           stats={stats}
           days={days}
           heatYear={heatYear}
+          heatError={heatError}
+          heatFailed={heatFailed}
+          heatMonths={heatMonths}
+          onRetryHeat={() => setHeatAttempt((n) => n + 1)}
           onPrevYear={() => setHeatYear((y) => y - 1)}
           onNextYear={() => setHeatYear((y) => y + 1)}
           canNext={heatYear < new Date().getFullYear()}

@@ -170,8 +170,28 @@ export function refreshJournalCache(_signal?: Signal): Promise<JournalCacheState
 }
 
 /** GET `/heatmap?year=`. */
-export function fetchHeatmap(year: number, _signal?: Signal): Promise<Record<string, number>> {
+export function fetchHeatmap(year: number, _signal?: Signal): Promise<backend.HeatmapResult> {
   return call(() => backend.getHeatmap(year))
+}
+
+/**
+ * 局部刷新用的缓存作废。
+ *
+ * 组件重挂载 / 重跑 effect 都绕不过 TTL，所以「刷新今日」「重新加载」这类按钮
+ * 必须先作废对应键，否则在 TTL 内点了等于没点。
+ */
+export function invalidateStats(): void {
+  backend.invalidateStats()
+}
+
+/** 只作废书架列表缓存（两个数据源各一个键）。 */
+export function invalidateBookshelf(): void {
+  backend.invalidateBookshelf()
+}
+
+/** 作废某一本书的全部缓存：详情页「重新加载」用。 */
+export function invalidateBook(bookId: string): void {
+  backend.invalidateBook(bookId)
 }
 
 /** AI task names the streaming route accepts. */

@@ -5,7 +5,7 @@
  * @module dsh-weread/client/journal
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { fetchBookshelf, fetchJournalCache, refreshJournalCache, fetchStats, fetchJournalNoteLink } from './api.js'
+import { fetchBookshelf, fetchJournalCache, refreshJournalCache, fetchStats, fetchJournalNoteLink, invalidateBookshelf, invalidateStats } from './api.js'
 import { duration } from './format.js'
 import { journalDayKey as dayKey, journalDaySeconds } from './journalDates.js'
 import { selectJournalQuote, selectJournalBookQuote, selectRandomJournalQuote } from './journalQuote.js'
@@ -204,7 +204,14 @@ export function Today({ onOpenBook, refreshKey }: JournalProps): ReactNode {
   const notes = useMemo(() => journal.notes.filter((note) => dayKey(new Date(note.createTime)) === key), [journal.notes, key])
   const books = shelf.value?.books.filter((book) => !book.isArticle && book.lastReadDate > 0 && dayKey(new Date(book.lastReadDate)) === key).sort((a, b) => b.lastReadDate - a.lastReadDate)
   const readTime = stats.value === null ? undefined : journalDaySeconds(stats.value.readTimes, key)
-  const refreshAll = () => { setRefresh((value) => value + 1); journal.retry() }
+  const refreshAll = () => {
+    // 只重跑 effect 绕不过 TTL：阅读时长（10min）与书架（5min）会直接命中缓存，
+    // 数字纹丝不动。这里先作废这两个键，再让组件重拉。
+    invalidateStats()
+    invalidateBookshelf()
+    setRefresh((value) => value + 1)
+    journal.retry()
+  }
   return <div className="weread-journal">
     <header className="weread-journal-heading"><div><p className="weread-journal-eyebrow">阅读手记 · 今日</p><h1>把今天，读进生活里。</h1><time dateTime={key}>{today.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })}</time></div><button type="button" className="weread-journal-button" onClick={refreshAll}>刷新今日</button></header>
     <section className="weread-journal-summary" aria-label="今日概览">

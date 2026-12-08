@@ -23,6 +23,8 @@ export interface Cache {
   invalidate(key: string): void
   /** Drop every key whose name starts with `prefix`. */
   invalidatePrefix(prefix: string): void
+  /** Drop every key for which `test` returns true (cached value and in-flight record). */
+  invalidateWhere(test: (key: string) => boolean): void
   /** Drop everything. */
   clear(): void
 }
@@ -78,6 +80,10 @@ export function createCache(): Cache {
     invalidatePrefix(prefix: string): void {
       for (const key of [...values.keys()]) if (key.startsWith(prefix)) values.delete(key)
       for (const key of [...inflight.keys()]) if (key.startsWith(prefix)) inflight.delete(key)
+    },
+    invalidateWhere(test: (key: string) => boolean): void {
+      for (const key of [...values.keys()]) if (test(key)) values.delete(key)
+      for (const key of [...inflight.keys()]) if (test(key)) inflight.delete(key)
     },
     clear(): void {
       values.clear()
